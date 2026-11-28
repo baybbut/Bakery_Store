@@ -756,7 +756,7 @@ Nếu không yêu cầu, hãy liên hệ tiệm ngay.`,
     const p = product(req.params.id),
       reviews = db
         .prepare(
-          "SELECT r.id,r.rating,r.content,r.created,u.name FROM reviews r JOIN users u ON u.id=r.user_id WHERE product_id=? ORDER BY created DESC",
+          "SELECT r.id,r.rating,r.content,r.created,r.updated,u.name FROM reviews r JOIN users u ON u.id=r.user_id WHERE product_id=? ORDER BY created DESC",
         )
         .all(p.id)
         .map((r) => ({
@@ -769,10 +769,11 @@ Nếu không yêu cầu, hãy liên hệ tiệm ngay.`,
     const reviewed =
       req.user &&
       db
-        .prepare("SELECT id FROM reviews WHERE user_id=? AND product_id=?")
+        .prepare("SELECT id,rating,content FROM reviews WHERE user_id=? AND product_id=?")
         .get(req.user.id, p.id);
     res.json({
       reviews,
+      mine: reviewed ? { ...reviewed } : null,
       canReview: !!purchased && !reviewed,
       reviewed: !!reviewed,
       average: reviews.length
@@ -780,16 +781,30 @@ Nếu không yêu cầu, hãy liên hệ tiệm ngay.`,
         : 0,
     });
   });
-  app.post("/api/products/:id/reviews", auth, (req, res) => {
-    const p = product(req.params.id),
-      rating = req.body.rating,
-      content = text(req.body.content, 2001);
-    // Only the star rating is required; the written comment is optional.
+  // Only the star rating is required; the written comment is optional.
+  function reviewInput(b) {
+    const rating = b.rating,
+      content = text(b.content, 2001);
     if (!Number.isInteger(rating) || rating < 1 || rating > 5)
       fail("Vui lòng chọn từ 1 đến 5 sao.");
     if (content.length > 2000) fail("Nhận xét tối đa 2.000 ký tự.");
     if (/\b(fuck|shit)\b/i.test(content))
       fail("Vui lòng dùng ngôn từ phù hợp trong đánh giá.");
+    return { rating, content };
+  }
+  // A customer edits their own review of this product.
+  app.put("/api/products/:id/reviews", auth, (req, res) => {
+    const p = product(req.params.id),
+      { rating, content } = reviewInput(req.body);
+    const r = db
+      .prepare("UPDATE reviews SET rating=?,content=?,updated=? WHERE user_id=? AND product_id=?")
+      .run(rating, content, new Date().toISOString(), req.user.id, p.id);
+    if (!r.changes) fail("Bạn chưa đánh giá sản phẩm này.", 404);
+    res.json({ ok: true });
+  });
+  app.post("/api/products/:id/reviews", auth, (req, res) => {
+    const p = product(req.params.id),
+      { rating, content } = reviewInput(req.body);
     if (!bought(req.user.id, p.id)) fail("Bạn chỉ có thể đánh giá sau khi đã nhận sản phẩm.", 403);
     if (
       db

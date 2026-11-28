@@ -131,11 +131,11 @@ Mở `http://localhost:5173/admin`. Tài khoản quản trị/nhân viên nằm 
 npm run admin:create -- admin@gmail.com 1234
 ```
 
-Lệnh này cũng dùng để đặt lại mật khẩu quản trị viên khi quên. Các nhân viên khác do quản trị viên tạo trong trang quản trị. Phiên quản trị dùng cookie riêng, hết hạn sau 8 giờ và tự đăng xuất khi tải lại hoặc rời trang.
+Lệnh này cũng dùng để đặt lại mật khẩu quản trị viên khi quên. Các nhân viên khác do quản trị viên tạo trong trang quản trị. Phiên quản trị dùng cookie riêng và kéo dài 30 phút kể từ thao tác gần nhất: tải lại trang (F5) trong thời gian đó không phải đăng nhập lại, để trống quá 30 phút thì phải đăng nhập lại.
 
 Chức năng theo báo cáo DoAn_HDT:
 
-- **Phân quyền:** vai trò Quản trị viên (toàn quyền) và Nhân viên. Quản trị viên chọn quyền cho từng nhân viên: Thống kê, Đơn hàng, Sản phẩm, Danh mục, Khách hàng, Đánh giá, Nhập hàng. Nhân viên, Cài đặt, xóa và thống kê đánh giá chỉ dành cho quản trị viên. Máy chủ kiểm tra quyền ở mọi API.
+- **Phân quyền:** vai trò Quản trị viên (toàn quyền) và Nhân viên. Quản trị viên chọn từng mục rồi chọn chức năng trong mục đó, ví dụ Sản phẩm → Xem / Thêm / Sửa, ẩn / Xóa; Đơn hàng → Xem / Xác nhận, cập nhật trạng thái / Hủy. Chọn chức năng nào cũng tự có quyền Xem mục đó. Nhân viên, Cài đặt, xóa và thống kê đánh giá chỉ dành cho quản trị viên. Máy chủ kiểm tra quyền ở mọi API; nút không có quyền bị ẩn.
 - **Tổng quan:** doanh thu, số đơn, giá trị TB/đơn, số khách, biểu đồ 30 ngày, bánh bán chạy, trạng thái đơn, sắp hết hàng.
 - **Thống kê doanh thu:** chọn khoảng ngày, nhóm theo ngày/tháng/năm; biểu đồ, bảng số liệu, doanh thu theo danh mục, top 10 bánh. Doanh thu chỉ tính đơn đã giao thành công (COD thu tiền khi giao), ghi vào ngày giao, theo giờ Việt Nam; ô "Chờ giao" cho biết tiền của các đơn đang xử lý.
 - **Đơn hàng:** tìm (mã, tên, email, SĐT), lọc trạng thái và ngày, xem chi tiết; xác nhận → đang chuẩn bị → đang giao → đã giao, hoặc hủy (hoàn tồn kho, có xác nhận). Nhân viên đầu tiên xử lý đơn được ghi là nhân viên phụ trách.

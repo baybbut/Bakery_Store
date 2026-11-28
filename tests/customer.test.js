@@ -426,7 +426,8 @@ test("admin: staff accounts, permissions, orders, catalog, customers, reviews, s
   const made = await admin("/admin/staff", "POST", staffBody);
   assert.equal(made.status, 201);
   const na = made.staff.find((s) => s.email === "na@example.com");
-  assert.deepEqual(na.perms, ["orders"]);
+  // An old-style whole-area permission still means every action of that area.
+  assert.deepEqual(na.perms, ["orders.view", "orders.update", "orders.cancel"]);
   assert.equal((await clerk("/admin/login", "POST", { email: na.email, password: "Staff12345" })).status, 200);
   assert.equal((await clerk("/admin/orders")).status, 200);
   assert.equal((await clerk("/admin/products")).status, 403);
@@ -673,4 +674,54 @@ test("sequence diagrams 3.1.33–3.1.35, 3.1.54, 3.1.61: status checks, cancel r
   // 3.1.35: an order already on its way cannot be cancelled.
   assert.equal((await move("cancelled")).error, "Không thể hủy đơn hàng.");
   assert.equal((await move("delivered")).order.status, "delivered");
+});
+test("fine-grained staff permissions, 30-minute sliding admin session, customers edit their review", async (t) => {
+  const { db, client } = await fixture(t),
+    shop = client(),
+    admin = client(),
+    viewer = client();
+  createStaff(db, encode, { name: "Chủ tiệm", email: "boss@example.com", role: "admin", password: "1234" });
+  await admin("/admin/login", "POST", { email: "boss@example.com", password: "1234" });
+  // Admin picks Sản phẩm → only "Xem sản phẩm"; picking an action also grants its area's view.
+  const made = await admin("/admin/staff", "POST", { name: "Bé Xem", email: "xem@example.com", role: "staff", perms: ["products.view", "orders.cancel"], password: "Staff12345" });
+  const xem = made.staff.find((s) => s.email === "xem@example.com");
+  assert.deepEqual(xem.perms, ["orders.view", "orders.cancel", "products.view"]);
+  await viewer("/admin/login", "POST", { email: "xem@example.com", password: "Staff12345" });
+  const list = await viewer("/admin/products");
+  assert.equal(list.status, 200);
+  assert.ok(list.categories.includes("Bánh kem"));
+  const p = list.products[0];
+  assert.equal((await viewer(`/admin/products/${p.id}`, "PUT", { ...p, price: 1000 })).status, 403);
+  assert.equal((await viewer(`/admin/products/${p.id}`, "DELETE")).status, 403);
+  assert.equal((await viewer("/admin/categories")).status, 403);
+
+  // Orders: this staff may cancel but not move an order forward.
+  await shop("/auth/register", "POST", account);
+  await shop("/cart/1", "PUT", { qty: 1 });
+  const { order } = await shop("/checkout", "POST", { key: "perm-order-1", payment: "cod", shipping });
+  assert.equal((await viewer(`/admin/orders/${order.id}/status`, "POST", { status: "processing" })).status, 403);
+  assert.equal((await viewer(`/admin/orders/${order.id}/status`, "POST", { status: "cancelled" })).order.status, "cancelled");
+
+  // Session: activity keeps it alive (F5 works); 30 minutes idle ends it.
+  const before = db.prepare("SELECT MAX(expires) e FROM staff_sessions").get().e;
+  assert.ok(before - Date.now() <= 30 * 60000 && before - Date.now() > 29 * 60000);
+  db.prepare("UPDATE staff_sessions SET expires=?").run(Date.now() + 1000);
+  assert.equal((await admin("/admin/me")).status, 200);
+  assert.ok(db.prepare("SELECT MAX(expires) e FROM staff_sessions").get().e > Date.now() + 29 * 60000);
+  db.prepare("UPDATE staff_sessions SET expires=?").run(Date.now() - 1);
+  assert.equal((await admin("/admin/me")).status, 401);
+
+  // Review editing: only one's own review, same validation as writing it.
+  await admin("/admin/login", "POST", { email: "boss@example.com", password: "1234" });
+  await shop("/cart/1", "PUT", { qty: 1 });
+  const { order: o2 } = await shop("/checkout", "POST", { key: "perm-order-2", payment: "cod", shipping });
+  for (const st of ["processing", "shipping", "delivered"]) await admin(`/admin/orders/${o2.id}/status`, "POST", { status: st });
+  assert.equal((await shop("/products/1/reviews", "PUT", { rating: 3 })).status, 404);
+  await shop("/products/1/reviews", "POST", { rating: 5, content: "Ngon" });
+  assert.equal((await shop("/products/1/reviews", "PUT", { rating: 9 })).status, 400);
+  assert.equal((await shop("/products/1/reviews", "PUT", { rating: 3, content: "Hơi ngọt" })).status, 200);
+  const r = await shop("/products/1/reviews");
+  assert.deepEqual([r.reviews.length, r.reviews[0].rating, r.reviews[0].content, !!r.reviews[0].updated], [1, 3, "Hơi ngọt", true]);
+  assert.deepEqual([r.mine.rating, r.mine.content], [3, "Hơi ngọt"]);
+  assert.equal(r.average, 3);
 });

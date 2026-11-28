@@ -1,16 +1,28 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { transaction, readSettings, defaultSettings, dumpSql, PRODUCTS, itemsOf } from "./db.js";
 
-// Permissions an admin can grant to staff accounts. Admins always have all of them.
+// Permissions an admin can grant to staff: per area, then per action ("products.view").
+// Admins always have all of them; staff management, settings and deleting reviews stay admin-only.
 export const PERMS = {
-  stats: "Thống kê doanh thu",
-  orders: "Đơn hàng",
-  products: "Sản phẩm",
-  categories: "Danh mục",
-  customers: "Khách hàng",
-  reviews: "Đánh giá",
-  purchases: "Nhập hàng",
+  stats: { label: "Thống kê doanh thu", actions: { view: "Xem thống kê" } },
+  orders: { label: "Đơn hàng", actions: { view: "Xem đơn hàng", update: "Xác nhận / cập nhật trạng thái", cancel: "Hủy đơn hàng" } },
+  products: { label: "Sản phẩm", actions: { view: "Xem sản phẩm", add: "Thêm sản phẩm", edit: "Sửa / ẩn sản phẩm", delete: "Xóa sản phẩm" } },
+  categories: { label: "Danh mục", actions: { view: "Xem danh mục", add: "Thêm danh mục", edit: "Sửa danh mục", delete: "Xóa danh mục" } },
+  customers: { label: "Khách hàng", actions: { view: "Xem khách hàng", add: "Thêm khách hàng", edit: "Sửa thông tin khách", lock: "Khóa / mở khóa tài khoản" } },
+  reviews: { label: "Đánh giá", actions: { view: "Xem đánh giá", reply: "Phản hồi / sửa phản hồi" } },
+  purchases: { label: "Nhập hàng", actions: { view: "Xem phiếu nhập", add: "Tạo phiếu nhập" } },
 };
+const ALL_PERMS = Object.entries(PERMS).flatMap(([m, x]) => Object.keys(x.actions).map((a) => `${m}.${a}`));
+// Older accounts stored whole areas ("orders"): they mean every action of that area.
+// Any action of an area also needs that area's "view" to open it.
+export function normalizePerms(list) {
+  const out = new Set();
+  for (const p of Array.isArray(list) ? list : []) {
+    if (p in PERMS) for (const a of Object.keys(PERMS[p].actions)) out.add(`${p}.${a}`);
+    else if (ALL_PERMS.includes(p)) out.add(p).add(p.split(".")[0] + ".view");
+  }
+  return ALL_PERMS.filter((p) => out.has(p));
+}
 const IMAGES = ["hero.jpg", "berry.jpg", "cake.jpg", "toast.jpg", "memory.jpg", "doughnuts.jpg"];
 const flow = {
   pending: ["processing", "cancelled"],
@@ -18,7 +30,8 @@ const flow = {
   shipping: ["delivered"],
   payment_review: ["processing", "cancelled"],
 };
-const TTL = 8 * 3600000;
+// Admin sessions last 30 minutes after the latest activity (F5 within that time keeps you logged in).
+const TTL = 30 * 60000;
 
 export function createStaff(db, encode, { name, email, phone = "", role = "staff", perms = [], password }) {
   const id = randomUUID();
@@ -38,8 +51,7 @@ export function mountAdmin(app, c) {
       throw e;
     }
   };
-  const effective = (s) =>
-    s.role === "admin" ? Object.keys(PERMS) : JSON.parse(s.perms).filter((p) => p in PERMS);
+  const effective = (s) => (s.role === "admin" ? ALL_PERMS : normalizePerms(JSON.parse(s.perms)));
   const safeStaff = (s) => ({
     id: s.id,
     name: s.name,
@@ -50,6 +62,14 @@ export function mountAdmin(app, c) {
     active: !!s.active,
     created: s.created,
   });
+  const setCookie = (res, t) =>
+    res.cookie("rookie_admin", t, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      maxAge: TTL,
+      path: "/",
+    });
   const cookieToken = (req) => req.headers.cookie?.match(/(?:^|;\s*)rookie_admin=([a-f0-9]+)/)?.[1];
 
   // ---- Đăng nhập / đăng xuất (UC1, UC16)
@@ -60,13 +80,7 @@ export function mountAdmin(app, c) {
     if (!s.active) fail("Tài khoản nhân viên đã bị vô hiệu hóa.", 403);
     const t = randomBytes(32).toString("hex");
     db.prepare("INSERT INTO staff_sessions VALUES(?,?,?)").run(hash(t), s.id, Date.now() + TTL);
-    res.cookie("rookie_admin", t, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      maxAge: TTL,
-      path: "/",
-    });
+    setCookie(res, t);
     res.json({ user: safeStaff(s) });
   });
   app.post("/api/admin/logout", (req, res) => {
@@ -93,12 +107,15 @@ export function mountAdmin(app, c) {
         )
         .get(hash(t), Date.now());
     if (!req.staff) return res.status(401).json({ error: "Vui lòng đăng nhập tài khoản quản trị." });
+    // Sliding expiry: each request pushes the 30-minute window forward.
+    db.prepare("UPDATE staff_sessions SET expires=? WHERE token=?").run(Date.now() + TTL, hash(t));
+    setCookie(res, t);
     next();
   });
-  const can = (perm) => (req, res, next) =>
-    effective(req.staff).includes(perm)
-      ? next()
-      : res.status(403).json({ error: "Bạn không có quyền sử dụng chức năng này." });
+  const need = (req, perm) => {
+    if (!effective(req.staff).includes(perm)) fail("Bạn không có quyền sử dụng chức năng này.", 403);
+  };
+  const can = (perm) => (req, res, next) => (need(req, perm), next());
   const adminOnly = (req, res, next) =>
     req.staff.role === "admin"
       ? next()
@@ -129,7 +146,7 @@ export function mountAdmin(app, c) {
   // ---- Thống kê doanh thu (UC7.1.1): theo ngày/tháng/năm, theo danh mục
   const vnDate = (ms) => new Date(ms + 7 * 3600000).toISOString().slice(0, 10);
   const isDate = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s));
-  app.get("/api/admin/stats", can("stats"), (req, res) => {
+  app.get("/api/admin/stats", can("stats.view"), (req, res) => {
     c.expirePayments();
     const group = ["day", "month", "year"].includes(req.query.group) ? req.query.group : "day";
     const to = isDate(req.query.to) ? req.query.to : vnDate(Date.now());
@@ -202,7 +219,7 @@ export function mountAdmin(app, c) {
 
   // ---- Đơn hàng (UC4.1–UC4.6)
   const orderById = (id) => c.detail(db.prepare("SELECT * FROM orders WHERE id=?").get(id));
-  app.get("/api/admin/orders", can("orders"), (req, res) =>
+  app.get("/api/admin/orders", can("orders.view"), (req, res) =>
     res.json({
       orders: db
         .prepare(
@@ -212,8 +229,9 @@ export function mountAdmin(app, c) {
         .map(c.detail),
     }),
   );
-  app.post("/api/admin/orders/:id/status", can("orders"), (req, res) => {
+  app.post("/api/admin/orders/:id/status", (req, res) => {
     const status = req.body.status;
+    need(req, status === "cancelled" ? "orders.cancel" : "orders.update");
     transaction(db, () => {
       const o = db.prepare("SELECT * FROM orders WHERE id=?").get(req.params.id);
       if (!o) fail("Không tìm thấy đơn hàng.", 404);
@@ -269,10 +287,10 @@ export function mountAdmin(app, c) {
     if (r.name.length < 2) fail("Tên danh mục cần ít nhất 2 ký tự.");
     return r;
   };
-  app.get("/api/admin/categories", can("categories"), (req, res) =>
+  app.get("/api/admin/categories", can("categories.view"), (req, res) =>
     res.json({ categories: categoryList() }),
   );
-  app.post("/api/admin/categories", can("categories"), (req, res) => {
+  app.post("/api/admin/categories", can("categories.add"), (req, res) => {
     const r = categoryInput(req.body);
     unique(
       () => db.prepare("INSERT INTO categories(name,description) VALUES(?,?)").run(r.name, r.description),
@@ -280,7 +298,7 @@ export function mountAdmin(app, c) {
     );
     res.status(201).json({ categories: categoryList() });
   });
-  app.put("/api/admin/categories/:id", can("categories"), (req, res) => {
+  app.put("/api/admin/categories/:id", can("categories.edit"), (req, res) => {
     const r = categoryInput(req.body);
     // Products reference the category by id, so a rename reaches them automatically.
     const u = unique(
@@ -291,7 +309,7 @@ export function mountAdmin(app, c) {
     if (!u.changes) fail("Không tìm thấy danh mục.", 404);
     res.json({ categories: categoryList() });
   });
-  app.delete("/api/admin/categories/:id", can("categories"), (req, res) => {
+  app.delete("/api/admin/categories/:id", can("categories.delete"), (req, res) => {
     const cat = categoryList().find((x) => x.id === Number(req.params.id));
     if (!cat) fail("Không tìm thấy danh mục.", 404);
     if (cat.products)
@@ -335,23 +353,28 @@ export function mountAdmin(app, c) {
       .prepare(PRODUCTS + " ORDER BY p.id")
       .all()
       .map(({ category_id, ...r }) => ({ ...r, active: !!r.active }));
-  app.get("/api/admin/products", can("products"), (req, res) => res.json({ products: products() }));
-  app.post("/api/admin/products", can("products"), (req, res) => {
+  // Category names ride along: staff may manage products without the categories permission.
+  const productsBody = () => ({
+    products: products(),
+    categories: db.prepare("SELECT name FROM categories ORDER BY id").all().map((c) => c.name),
+  });
+  app.get("/api/admin/products", can("products.view"), (req, res) => res.json(productsBody()));
+  app.post("/api/admin/products", can("products.add"), (req, res) => {
     db.prepare(
       "INSERT INTO products(category_id,name,note,description,ingredients,allergens,storage,price,img,stock,active) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
     ).run(...productInput(req.body));
-    res.status(201).json({ products: products() });
+    res.status(201).json(productsBody());
   });
-  app.put("/api/admin/products/:id", can("products"), (req, res) => {
+  app.put("/api/admin/products/:id", can("products.edit"), (req, res) => {
     const r = db
       .prepare(
         "UPDATE products SET category_id=?,name=?,note=?,description=?,ingredients=?,allergens=?,storage=?,price=?,img=?,stock=?,active=? WHERE id=?",
       )
       .run(...productInput(req.body), Number(req.params.id));
     if (!r.changes) fail("Không tìm thấy bánh.", 404);
-    res.json({ products: products() });
+    res.json(productsBody());
   });
-  app.delete("/api/admin/products/:id", can("products"), (req, res) => {
+  app.delete("/api/admin/products/:id", can("products.delete"), (req, res) => {
     const id = Number(req.params.id);
     transaction(db, () => {
       if (!db.prepare("SELECT 1 FROM products WHERE id=?").get(id)) fail("Không tìm thấy bánh.", 404);
@@ -364,7 +387,7 @@ export function mountAdmin(app, c) {
         db.prepare(`DELETE FROM ${t} WHERE product_id=?`).run(id);
       db.prepare("DELETE FROM products WHERE id=?").run(id);
     });
-    res.json({ products: products() });
+    res.json(productsBody());
   });
 
   // ---- Nhập hàng: phiếu nhập cộng tồn kho; phiếu giữ bản chụp tên bánh/người nhập
@@ -381,8 +404,8 @@ export function mountAdmin(app, c) {
       })),
     products: products().map(({ id, name, stock, active }) => ({ id, name, stock, active })),
   });
-  app.get("/api/admin/purchases", can("purchases"), (req, res) => res.json(purchases()));
-  app.post("/api/admin/purchases", can("purchases"), (req, res) => {
+  app.get("/api/admin/purchases", can("purchases.view"), (req, res) => res.json(purchases()));
+  app.post("/api/admin/purchases", can("purchases.add"), (req, res) => {
     const supplier = text(req.body.supplier, 100),
       note = text(req.body.note, 500),
       lines = Array.isArray(req.body.items) ? req.body.items : [];
@@ -429,8 +452,8 @@ export function mountAdmin(app, c) {
       )
       .all()
       .map((u) => ({ ...u, locked: !!u.locked }));
-  app.get("/api/admin/customers", can("customers"), (req, res) => res.json({ customers: customers() }));
-  app.get("/api/admin/customers/:id", can("customers"), (req, res) => {
+  app.get("/api/admin/customers", can("customers.view"), (req, res) => res.json({ customers: customers() }));
+  app.get("/api/admin/customers/:id", can("customers.view"), (req, res) => {
     const u = customers().find((x) => x.id === req.params.id);
     if (!u) fail("Không tìm thấy khách hàng.", 404);
     res.json({
@@ -439,7 +462,7 @@ export function mountAdmin(app, c) {
     });
   });
   const dup = "Email hoặc số điện thoại đã được sử dụng.";
-  app.post("/api/admin/customers", can("customers"), (req, res) => {
+  app.post("/api/admin/customers", can("customers.add"), (req, res) => {
     const p = c.validateProfile(req.body),
       pw = c.password(req.body.password);
     unique(
@@ -451,7 +474,7 @@ export function mountAdmin(app, c) {
     );
     res.status(201).json({ customers: customers() });
   });
-  app.put("/api/admin/customers/:id", can("customers"), (req, res) => {
+  app.put("/api/admin/customers/:id", can("customers.edit"), (req, res) => {
     const p = c.validateProfile(req.body);
     const r = unique(
       () =>
@@ -463,7 +486,7 @@ export function mountAdmin(app, c) {
     if (!r.changes) fail("Không tìm thấy khách hàng.", 404);
     res.json({ customers: customers() });
   });
-  app.post("/api/admin/customers/:id/lock", can("customers"), (req, res) => {
+  app.post("/api/admin/customers/:id/lock", can("customers.lock"), (req, res) => {
     const locked = req.body.locked === true;
     transaction(db, () => {
       const r = db.prepare("UPDATE users SET locked=? WHERE id=?").run(locked ? 1 : 0, req.params.id);
@@ -474,7 +497,7 @@ export function mountAdmin(app, c) {
   });
 
   // ---- Đánh giá và phản hồi (UC15)
-  app.get("/api/admin/reviews", can("reviews"), (req, res) =>
+  app.get("/api/admin/reviews", can("reviews.view"), (req, res) =>
     res.json({
       reviews: db
         .prepare(
@@ -496,7 +519,7 @@ export function mountAdmin(app, c) {
     if (!t) fail("Vui lòng nhập nội dung phản hồi.");
     return t;
   };
-  app.post("/api/admin/reviews/:id/replies", can("reviews"), (req, res) => {
+  app.post("/api/admin/reviews/:id/replies", can("reviews.reply"), (req, res) => {
     const content = replyText(req.body);
     if (!db.prepare("SELECT 1 FROM reviews WHERE id=?").get(text(req.params.id, 100)))
       fail("Không tìm thấy đánh giá.", 404);
@@ -508,14 +531,14 @@ export function mountAdmin(app, c) {
     );
     res.status(201).json({ ok: true });
   });
-  app.put("/api/admin/replies/:id", can("reviews"), (req, res) => {
+  app.put("/api/admin/replies/:id", can("reviews.reply"), (req, res) => {
     const r = db
       .prepare("UPDATE review_replies SET content=?,updated=? WHERE id=?")
       .run(replyText(req.body), new Date().toISOString(), Number(req.params.id));
     if (!r.changes) fail("Không tìm thấy phản hồi.", 404);
     res.json({ ok: true });
   });
-  app.delete("/api/admin/reviews/:id", can("reviews"), adminOnly, (req, res) => {
+  app.delete("/api/admin/reviews/:id", adminOnly, (req, res) => {
     const r = db.prepare("DELETE FROM reviews WHERE id=?").run(text(req.params.id, 100));
     if (!r.changes) fail("Không tìm thấy đánh giá.", 404);
     res.json({ ok: true });
@@ -529,7 +552,7 @@ export function mountAdmin(app, c) {
       email: email(b.email),
       phone: text(b.phone, 20),
       role: b.role === "admin" ? "admin" : "staff",
-      perms: Array.isArray(b.perms) ? b.perms.filter((p) => p in PERMS) : [],
+      perms: normalizePerms(b.perms),
       active: b.active !== false,
     };
     if (s.name.length < 2 || !validEmail(s.email) || (s.phone && !validPhone(s.phone)))

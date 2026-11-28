@@ -111,6 +111,7 @@ function migrate(db) {
   // Report RDM: DonHang.maNV, the staff member in charge (may be empty for new orders).
   if (!hasColumn(db, "orders", "staff_id"))
     db.exec("ALTER TABLE orders ADD COLUMN staff_id TEXT REFERENCES staff(id) ON DELETE SET NULL");
+  if (!hasColumn(db, "reviews", "updated")) db.exec("ALTER TABLE reviews ADD COLUMN updated TEXT");
   // Report RDM: PhanHoi is its own table; move the old single reviews.reply text into it.
   if (hasColumn(db, "reviews", "reply"))
     transaction(db, () => {

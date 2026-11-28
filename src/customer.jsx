@@ -504,7 +504,9 @@ function Empty({ text, c }) {
   );
 }
 function Checkout({ c }) {
-  const [draft, setDraft] = useState(null);
+  // Keep what the customer typed when they go back from the summary to edit it.
+  const [draft, setDraft] = useState(null),
+    [editing, setEditing] = useState(true);
   const subtotal = c.cart.reduce((s, p) => s + p.price * p.qty, 0),
     fee = subtotal >= c.config.freeShippingFrom ? 0 : c.config.shippingFee;
   if (!c.cart.length) return <Empty text="Giỏ bánh đang trống." c={c} />;
@@ -513,15 +515,15 @@ function Checkout({ c }) {
       <p className="red-script">Gói ghém một chút yêu thương</p>
       <h2>ĐẶT BÁNH</h2>
       <div className="checkout-steps">
-        <span className={!draft ? "active" : ""}>1. Giao hàng</span>
-        <span className={draft ? "active" : ""}>2. Xác nhận</span>
+        <span className={editing ? "active" : ""}>1. Giao hàng</span>
+        <span className={!editing ? "active" : ""}>2. Xác nhận</span>
       </div>
-      {!draft ? (
-        <Form onSubmit={async (data) => setDraft(data)}>
+      {editing ? (
+        <Form onSubmit={async (data) => (setDraft(data), setEditing(false))}>
           <Field
             label="Người nhận"
             name="name"
-            defaultValue={c.user.name}
+            defaultValue={draft?.name ?? c.user.name}
             required
             minLength={2}
             maxLength={100}
@@ -530,14 +532,14 @@ function Checkout({ c }) {
             label="Số điện thoại nhận hàng"
             name="phone"
             type="tel"
-            defaultValue={c.user.phone}
+            defaultValue={draft?.phone ?? c.user.phone}
             pattern="0[0-9]{9}"
             required
           />
           <Field
             label="Địa chỉ giao hàng (số nhà, đường, phường/xã, tỉnh/thành)"
             name="address"
-            defaultValue={c.user.address}
+            defaultValue={draft?.address ?? c.user.address}
             required
             minLength={10}
             maxLength={500}
@@ -545,10 +547,11 @@ function Checkout({ c }) {
           <Field
             label="Lời nhắn / ghi chú giao hàng"
             name="note"
+            defaultValue={draft?.note ?? ""}
             maxLength={500}
           />
           <label className="check-field">
-            <input type="checkbox" name="saveAddress" defaultChecked /> Lưu
+            <input type="checkbox" name="saveAddress" defaultChecked={draft ? draft.saveAddress === "on" : true} /> Lưu
             địa chỉ này làm địa chỉ giao hàng mặc định
           </label>
           <label className="field">
@@ -557,7 +560,7 @@ function Checkout({ c }) {
               aria-label="Phương thức thanh toán"
               name="payment"
               required
-              defaultValue={c.config.cod ? "cod" : "vnpay"}
+              defaultValue={draft?.payment ?? (c.config.cod ? "cod" : "vnpay")}
             >
               <option value="cod" disabled={!c.config.cod}>
                 Thanh toán khi nhận hàng (COD){c.config.cod ? "" : " — tạm ngưng"}
@@ -580,7 +583,7 @@ function Checkout({ c }) {
             <p>
               Thanh toán: {draft.payment === "cod" ? "Khi nhận hàng" : "VNPay"}
             </p>
-            <button className="text-link" onClick={() => setDraft(null)}>
+            <button className="text-link" onClick={() => setEditing(true)}>
               Chỉnh sửa thông tin
             </button>
           </div>
@@ -940,7 +943,8 @@ function Product({ c, Photo }) {
     [error, setError] = useState(""),
     [qty, setQty] = useState(1),
     // Hình 3.1.64: reviews are shown a page at a time.
-    [shown, setShown] = useState(5);
+    [shown, setShown] = useState(5),
+    [editReview, setEditReview] = useState(false);
   const id = c.view.id;
   const load = useCallback(async () => {
     setError("");
@@ -1034,7 +1038,10 @@ function Product({ c, Photo }) {
                 {"☆".repeat(5 - r.rating)}
               </span>
             </div>
-            <small>{date(r.created)}</small>
+            <small>
+              {date(r.created)}
+              {r.updated && " · đã sửa"}
+            </small>
             {r.content && <p>{r.content}</p>}
             {r.replies.map((x, i) => (
               <blockquote key={i}>Rookie phản hồi: {x.content}</blockquote>
@@ -1046,15 +1053,19 @@ function Product({ c, Photo }) {
             Xem thêm đánh giá ({reviews.reviews.length - shown})
           </button>
         )}
-        {reviews?.canReview ? (
+        {reviews?.canReview || (reviews?.mine && editReview) ? (
           <Form
+            key={editReview ? "edit" : "new"}
             onSubmit={async (data) => {
+              // A customer who already reviewed edits that review instead of adding a new one.
+              const editing = !!reviews.mine;
               await api("/products/" + id + "/reviews", {
-                method: "POST",
+                method: editing ? "PUT" : "POST",
                 body: { rating: Number(data.rating), content: data.content },
               });
+              setEditReview(false);
               await Promise.all([load(), c.loadProducts()]);
-              c.notify("Cảm ơn bạn đã chia sẻ cảm nhận ♡");
+              c.notify(editing ? "Đã cập nhật đánh giá của bạn." : "Cảm ơn bạn đã chia sẻ cảm nhận ♡");
             }}
           >
             <label className="field">
@@ -1063,7 +1074,7 @@ function Product({ c, Photo }) {
                 aria-label="Chấm điểm"
                 name="rating"
                 required
-                defaultValue=""
+                defaultValue={reviews.mine?.rating ?? ""}
               >
                 <option value="" disabled>
                   Chọn số sao
@@ -1077,14 +1088,31 @@ function Product({ c, Photo }) {
             </label>
             <label className="field">
               <span>Cảm nhận của bạn (không bắt buộc)</span>
-              <textarea name="content" maxLength={2000} rows={4} />
+              <textarea
+                name="content"
+                maxLength={2000}
+                rows={4}
+                defaultValue={reviews.mine?.content ?? ""}
+              />
             </label>
+            {reviews.mine && (
+              <button type="button" className="text-link" onClick={() => setEditReview(false)}>
+                Hủy sửa
+              </button>
+            )}
           </Form>
         ) : (
           <p className="hint">
-            {reviews?.reviewed
-              ? "Bạn đã đánh giá chiếc bánh này."
-              : "Chỉ khách hàng đã nhận bánh mới có thể gửi đánh giá."}
+            {reviews?.reviewed ? (
+              <>
+                Bạn đã đánh giá chiếc bánh này.{" "}
+                <button className="text-link" onClick={() => setEditReview(true)}>
+                  Sửa đánh giá
+                </button>
+              </>
+            ) : (
+              "Chỉ khách hàng đã nhận bánh mới có thể gửi đánh giá."
+            )}
           </p>
         )}
       </section>

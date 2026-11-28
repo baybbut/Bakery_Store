@@ -1225,3 +1225,16 @@ a.rk-btn {
 .rk-reply p {
   margin: 0 0 4px;
 }
+.rk-perm-area {
+  border-bottom: 1px dashed var(--line);
+  padding: 6px 0;
+}
+.rk-perm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 6px 0 4px 26px;
+}
+.rk-perm-area {
+  grid-column: 1/-1;
+}

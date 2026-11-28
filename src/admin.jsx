@@ -324,7 +324,10 @@ function Reports() {
   );
 }
 
-function Orders() {
+// Status steps a staff member may pick after confirming (cancel and confirm have their own buttons).
+const nextSteps = { processing: ["shipping"], shipping: ["delivered"] };
+function Orders({ me }) {
+  const can = (p) => me.perms.includes(p);
   const [d, reload, error] = useLoad("/admin/orders");
   const [run, note] = useAction();
   const [f, setF] = useState({ status: "", q: "", from: "", to: "" }),
@@ -372,17 +375,17 @@ function Orders() {
                   <td><span className={"rk-tag " + o.status}>{statuses[o.status]}</span></td>
                   <td>{o.staffName || "—"}</td>
                   <td className="rk-actions">
-                    {["pending", "payment_review"].includes(o.status) && (
+                    {can("orders.update") && ["pending", "payment_review"].includes(o.status) && (
                       <button className="rk-btn small primary" onClick={() => move(o.id, "processing", "Xác nhận đơn hàng thành công.")}>Xác nhận đơn</button>
                     )}
-                    {!["cancelled", "delivered"].includes(o.status) && (
-                      <>
-                        <select value="" aria-label={`Cập nhật trạng thái đơn ${o.id}`} onChange={(e) => e.target.value && move(o.id, e.target.value)}>
-                          <option value="">Cập nhật trạng thái…</option>
-                          {["pending", "processing", "shipping", "delivered"].filter((k) => k !== o.status).map((k) => <option key={k} value={k}>{statuses[k]}</option>)}
-                        </select>
-                        <button className="rk-btn small danger" onClick={() => move(o.id, "cancelled", "Hủy đơn hàng thành công.")}>Hủy đơn</button>
-                      </>
+                    {can("orders.update") && nextSteps[o.status] && (
+                      <select value="" aria-label={"Cập nhật trạng thái đơn " + o.id} onChange={(e) => e.target.value && move(o.id, e.target.value)}>
+                        <option value="">Cập nhật trạng thái…</option>
+                        {nextSteps[o.status].map((k) => <option key={k} value={k}>{statuses[k]}</option>)}
+                      </select>
+                    )}
+                    {can("orders.cancel") && !["cancelled", "delivered"].includes(o.status) && (
+                      <button className="rk-btn small danger" onClick={() => move(o.id, "cancelled", "Hủy đơn hàng thành công.")}>Hủy đơn</button>
                     )}
                   </td>
                 </tr>
@@ -415,9 +418,9 @@ function OrderDetail({ o }) {
 const blankProduct = { name: "", type: "", note: "", description: "", ingredients: "", allergens: "", storage: "", price: 100000, stock: 10, img: "cake.jpg", active: true };
 const paymentLabel = { pending: "chờ thanh toán", paid: "đã thanh toán", failed: "thất bại", cancelled: "đã hủy" };
 const productStatus = (p) => (!p.active ? "Ngừng kinh doanh" : p.stock ? "Còn hàng" : "Hết hàng");
-function Products() {
+function Products({ me }) {
+  const can = (p) => me.perms.includes(p);
   const [d, , error, setData] = useLoad("/admin/products");
-  const [cats] = useLoad("/admin/categories");
   const [run, note] = useAction();
   const [edit, setEdit] = useState(null),
     [open, setOpen] = useState(null),
@@ -440,7 +443,7 @@ function Products() {
     if (r) setData(r);
   };
   if (!d) return <Loading error={error} />;
-  const catNames = (cats?.categories || []).map((c) => c.name);
+  const catNames = d.categories;
   const list = d.products.filter(
     (p) =>
       (p.active || showHidden || f.status === "Ngừng kinh doanh") &&
@@ -457,7 +460,7 @@ function Products() {
     <>
       <div className="rk-head">
         <h2>Sản phẩm</h2>
-        <button className="rk-btn primary" onClick={() => setEdit({ ...blankProduct, type: catNames[0] || "" })}>+ Thêm bánh</button>
+        {can("products.add") && <button className="rk-btn primary" onClick={() => setEdit({ ...blankProduct, type: catNames[0] || "" })}>+ Thêm bánh</button>}
       </div>
       <div className="rk-head rk-filters">
         <SearchBox label="Tìm bánh" placeholder="Tìm tên bánh…" onSearch={(q) => setF({ ...f, q })} />
@@ -513,9 +516,9 @@ function Products() {
                   <td className={p.stock <= 5 ? "danger" : ""}>{p.stock}</td>
                   <td>{productStatus(p)}</td>
                   <td className="rk-actions">
-                    <button className="rk-btn small" onClick={() => setEdit({ ...blankProduct, ...p })}>Sửa</button>
-                    <button className="rk-btn small" onClick={() => toggle(p)}>{p.active ? "Ẩn" : "Bán lại"}</button>
-                    <button className="rk-btn small danger" onClick={() => remove(p)}>Xóa</button>
+                    {can("products.edit") && <button className="rk-btn small" onClick={() => setEdit({ ...blankProduct, ...p })}>Sửa</button>}
+                    {can("products.edit") && <button className="rk-btn small" onClick={() => toggle(p)}>{p.active ? "Ẩn" : "Bán lại"}</button>}
+                    {can("products.delete") && <button className="rk-btn small danger" onClick={() => remove(p)}>Xóa</button>}
                   </td>
                 </tr>
                 {open === p.id && (
@@ -536,7 +539,8 @@ function Products() {
   );
 }
 
-function Categories() {
+function Categories({ me }) {
+  const can = (p) => me.perms.includes(p);
   const [d, , error, setData] = useLoad("/admin/categories");
   const [run, note] = useAction();
   const [edit, setEdit] = useState(null),
@@ -560,7 +564,7 @@ function Categories() {
       <div className="rk-head">
         <h2>Danh mục sản phẩm</h2>
         <input placeholder="Tìm danh mục…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Tìm danh mục" />
-        <button className="rk-btn primary" onClick={() => setEdit({ name: "", description: "" })}>+ Thêm danh mục</button>
+        {can("categories.add") && <button className="rk-btn primary" onClick={() => setEdit({ name: "", description: "" })}>+ Thêm danh mục</button>}
       </div>
       {note}
       {edit && (
@@ -585,8 +589,8 @@ function Categories() {
                   <td><button className="rk-link" onClick={(e) => (e.stopPropagation(), setOpen(open === c.id ? null : c.id))} aria-expanded={open === c.id}>{c.name}</button></td>
                   <td>{c.description || "—"}</td><td>{c.products}</td>
                   <td className="rk-actions" onClick={(e) => e.stopPropagation()}>
-                    <button className="rk-btn small" onClick={() => setEdit({ id: c.id, name: c.name, description: c.description })}>Sửa</button>
-                    <button className="rk-btn small danger" onClick={() => remove(c)}>Xóa</button>
+                    {can("categories.edit") && <button className="rk-btn small" onClick={() => setEdit({ id: c.id, name: c.name, description: c.description })}>Sửa</button>}
+                    {can("categories.delete") && <button className="rk-btn small danger" onClick={() => remove(c)}>Xóa</button>}
                   </td>
                 </tr>
                 {open === c.id && (
@@ -625,7 +629,8 @@ function CustomerHistory({ id }) {
   );
 }
 const blankCustomer = { name: "", email: "", phone: "", address: "", password: "" };
-function Customers() {
+function Customers({ me }) {
+  const can = (p) => me.perms.includes(p);
   const [d, , error, setData] = useLoad("/admin/customers");
   const [run, note] = useAction();
   const [q, setQ] = useState(""),
@@ -649,7 +654,7 @@ function Customers() {
       <div className="rk-head">
         <h2>Khách hàng ({d.customers.length})</h2>
         <SearchBox label="Tìm khách" placeholder="Tìm tên, email, SĐT…" onSearch={setQ} />
-        <button className="rk-btn primary" onClick={() => setEdit({ ...blankCustomer })}>+ Thêm khách hàng</button>
+        {can("customers.add") && <button className="rk-btn primary" onClick={() => setEdit({ ...blankCustomer })}>+ Thêm khách hàng</button>}
       </div>
       {note}
       {edit && (
@@ -677,8 +682,8 @@ function Customers() {
                   <td>{c.email}</td><td>{c.phone}</td><td>{c.orders}</td><td>{money(c.spent)}</td><td>{date(c.lastOrder)}</td>
                   <td>{c.locked ? <span className="rk-tag cancelled">Đã khóa</span> : "Hoạt động"}</td>
                   <td className="rk-actions">
-                    <button className="rk-btn small" onClick={() => setEdit({ id: c.id, name: c.name, email: c.email, phone: c.phone, address: c.address })}>Sửa</button>
-                    <button className={"rk-btn small" + (c.locked ? "" : " danger")} onClick={() => lock(c)}>{c.locked ? "Mở khóa" : "Khóa"}</button>
+                    {can("customers.edit") && <button className="rk-btn small" onClick={() => setEdit({ id: c.id, name: c.name, email: c.email, phone: c.phone, address: c.address })}>Sửa</button>}
+                    {can("customers.lock") && <button className={"rk-btn small" + (c.locked ? "" : " danger")} onClick={() => lock(c)}>{c.locked ? "Mở khóa" : "Khóa"}</button>}
                   </td>
                 </tr>
                 {open === c.id && <tr className="rk-detail"><td colSpan={8}><CustomerHistory id={c.id} /></td></tr>}
@@ -693,7 +698,7 @@ function Customers() {
 }
 
 const blankLine = () => ({ id: "", qty: 1, cost: 0 });
-function Purchases() {
+function Purchases({ me }) {
   const [d, , error, setData] = useLoad("/admin/purchases");
   const [run, note] = useAction();
   const [edit, setEdit] = useState(null),
@@ -722,7 +727,7 @@ function Purchases() {
         <input placeholder="Mã phiếu, nhà cung cấp, bánh…" value={f.q} onChange={set("q")} aria-label="Tìm phiếu nhập" />
         <label className="rk-inline">Từ <input type="date" value={f.from} onChange={set("from")} /></label>
         <label className="rk-inline">Đến <input type="date" value={f.to} onChange={set("to")} /></label>
-        <button className="rk-btn primary" onClick={() => setEdit({ supplier: "", note: "", items: [blankLine()] })}>+ Tạo phiếu nhập</button>
+        {me.perms.includes("purchases.add") && <button className="rk-btn primary" onClick={() => setEdit({ supplier: "", note: "", items: [blankLine()] })}>+ Tạo phiếu nhập</button>}
       </div>
       {note}
       {edit && (
@@ -813,7 +818,8 @@ function Reviews({ me }) {
   const [drafts, setDrafts] = useState({}),
     [editing, setEditing] = useState(null),
     [f, setF] = useState({ q: "", rating: "", state: "" });
-  const isAdmin = me.role === "admin";
+  const isAdmin = me.role === "admin",
+    canReply = me.perms.includes("reviews.reply");
   const reply = async (r) => {
     if (await run(() => adminApi(`/admin/reviews/${r.id}/replies`, { method: "POST", body: { content: drafts[r.id] || "" } }), "Đã gửi phản hồi.")) {
       setDrafts({ ...drafts, [r.id]: "" });
@@ -908,14 +914,14 @@ function Reviews({ me }) {
                   <small className="rk-muted">
                     {x.staff || "Nhân viên đã nghỉ"} · {date(x.created)}{x.updated && ` · đã sửa ${date(x.updated)}`}
                   </small>{" "}
-                  <button className="rk-link" onClick={() => setEditing({ id: x.id, content: x.content })}>Sửa</button>
+                  {canReply && <button className="rk-link" onClick={() => setEditing({ id: x.id, content: x.content })}>Sửa</button>}
                 </>
               )}
             </blockquote>
           ))}
-          <textarea aria-label="Phản hồi mới" placeholder="Viết phản hồi của tiệm…" value={drafts[r.id] || ""} onChange={(e) => setDrafts({ ...drafts, [r.id]: e.target.value })} />
+          {canReply && <textarea aria-label="Phản hồi mới" placeholder="Viết phản hồi của tiệm…" value={drafts[r.id] || ""} onChange={(e) => setDrafts({ ...drafts, [r.id]: e.target.value })} />}
           <div className="rk-actions">
-            <button className="rk-btn small" onClick={() => reply(r)}>Gửi phản hồi</button>
+            {canReply && <button className="rk-btn small" onClick={() => reply(r)}>Gửi phản hồi</button>}
             {isAdmin && <button className="rk-btn small danger" onClick={() => remove(r)}>Xóa đánh giá</button>}
           </div>
         </section>
@@ -924,7 +930,46 @@ function Reviews({ me }) {
   );
 }
 
-const blankStaff = { name: "", email: "", phone: "", role: "staff", perms: ["orders", "customers", "reviews"], active: true, password: "" };
+const blankStaff = { name: "", email: "", phone: "", role: "staff", perms: ["orders.view", "orders.update", "customers.view", "reviews.view", "reviews.reply"], active: true, password: "" };
+// Pick an area first (e.g. Sản phẩm), then the actions inside it (Xem, Thêm, Sửa/ẩn, Xóa).
+function PermPicker({ labels, value, onChange, all }) {
+  const set = new Set(value);
+  const actionsOf = (m) => Object.keys(labels[m].actions).map((a) => m + "." + a);
+  const area = (m, on) => {
+    actionsOf(m).forEach((p) => set.delete(p));
+    if (on) set.add(m + ".view");
+    onChange([...set]);
+  };
+  const action = (m, p, on) => {
+    if (on) set.add(p).add(m + ".view");
+    else if (p === m + ".view") actionsOf(m).forEach((x) => set.delete(x));
+    else set.delete(p);
+    onChange([...set]);
+  };
+  return Object.entries(labels).map(([m, { label, actions }]) => {
+    const has = all || actionsOf(m).some((p) => set.has(p));
+    return (
+      <div key={m} className="rk-perm-area">
+        <Check label={label} checked={has} onChange={(v) => area(m, v)} />
+        {has && (
+          <div className="rk-perm-actions">
+            {Object.entries(actions).map(([a, l]) => (
+              <Check key={a} label={l} checked={all || set.has(m + "." + a)} onChange={(v) => action(m, m + "." + a, v)} />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  });
+}
+const permText = (labels, perms) =>
+  Object.entries(labels)
+    .map(([m, { label, actions }]) => {
+      const names = Object.entries(actions).filter(([a]) => perms.includes(m + "." + a)).map(([, l]) => l);
+      return names.length ? label + ": " + names.join(", ") : "";
+    })
+    .filter(Boolean)
+    .join(" · ");
 function Staff({ me, labels }) {
   const [d, , error, setData] = useLoad("/admin/staff");
   const [run, note] = useAction();
@@ -944,7 +989,6 @@ function Staff({ me, labels }) {
   if (!d) return <Loading error={error} />;
   const b = edit && binder(edit, setEdit);
   const list = d.staff.filter((s) => has(q, s.id, s.name, s.email, s.phone, s.role === "admin" ? "Quản trị viên" : "Nhân viên"));
-  const togglePerm = (p, on) => setEdit({ ...edit, perms: on ? [...edit.perms, p] : edit.perms.filter((x) => x !== p) });
   return (
     <>
       <div className="rk-head">
@@ -964,9 +1008,7 @@ function Staff({ me, labels }) {
           <Check label="Đang hoạt động" checked={edit.active} onChange={(v) => setEdit({ ...edit, active: v })} />
           <fieldset className="wide rk-perms" disabled={edit.role === "admin"}>
             <legend>Quyền hạn {edit.role === "admin" && "(quản trị viên có toàn quyền)"}</legend>
-            {Object.entries(labels).map(([p, label]) => (
-              <Check key={p} label={label} checked={edit.role === "admin" || edit.perms.includes(p)} onChange={(v) => togglePerm(p, v)} />
-            ))}
+            <PermPicker labels={labels} value={edit.perms} all={edit.role === "admin"} onChange={(perms) => setEdit({ ...edit, perms })} />
           </fieldset>
           <div className="rk-actions wide">
             <button className="rk-btn primary">Hoàn tất</button>
@@ -993,7 +1035,7 @@ function Staff({ me, labels }) {
                 {open === s.id && (
                   <tr className="rk-detail"><td colSpan={6}>
                     <p><b>Ngày tạo:</b> {date(s.created)}</p>
-                    <p><b>Quyền hạn:</b> {s.perms.map((p) => labels[p]).join(", ") || "Chưa có quyền nào"}</p>
+                    <p><b>Quyền hạn:</b> {permText(labels, s.perms) || "Chưa có quyền nào"}</p>
                   </td></tr>
                 )}
               </React.Fragment>
@@ -1134,8 +1176,8 @@ const tabs = {
   account: ["Tài khoản", Account, "any"],
 };
 function Admin() {
-  // Always start logged out: a reload or revisit must show the login form again.
-  const [me, setMe] = useState({ user: null }),
+  // null = still checking for a live session (F5 within 30 minutes keeps you logged in).
+  const [me, setMe] = useState(null),
     [tab, setTab] = useState(null),
     [notice, setNotice] = useState(""),
     [flash, setFlash] = useState("");
@@ -1146,19 +1188,16 @@ function Admin() {
     addEventListener("rk-expired", expired);
     return () => removeEventListener("rk-expired", expired);
   }, []);
-  const check = useCallback(() => adminApi("/admin/me").then(setMe).catch(() => setMe({ user: null })), []);
-  // Leaving the page (F5, closing the tab, navigating away) ends the server session too.
+  const check = useCallback(() => api("/admin/me").then(setMe).catch(() => setMe({ user: null })), []);
   useEffect(() => {
-    if (!me.user) return;
-    const end = () => navigator.sendBeacon("/api/admin/logout");
-    addEventListener("pagehide", end);
-    return () => removeEventListener("pagehide", end);
-  }, [me.user]);
+    check();
+  }, [check]);
+  if (!me) return <p className="rk-muted" style={{ padding: 24 }}>Đang tải…</p>;
   if (!me.user) return <Login key={notice} notice={notice} onDone={() => (setNotice(""), setFlash("Đăng nhập thành công."), check())} />;
   const u = me.user;
   const allowed = Object.keys(tabs).filter((k) => {
     const need = tabs[k][2];
-    return need === "any" || (need === "admin" ? u.role === "admin" : u.perms.includes(need));
+    return need === "any" || (need === "admin" ? u.role === "admin" : u.perms.some((p) => p.startsWith(need + ".")));
   });
   const current = allowed.includes(tab) ? tab : allowed[0];
   const loggedOut = () => setMe({ user: null });
