@@ -18,7 +18,7 @@ Một lệnh khởi động cả API ở cổng 3001 và React ở cổng 5173. 
 ## Chức năng khách hàng
 
 - Đăng ký, đăng nhập, đăng xuất, phiên đăng nhập bằng cookie HttpOnly; mật khẩu băm scrypt.
-- Quên mật khẩu qua liên kết hết hạn sau 30 phút, dùng một lần; đổi mật khẩu hủy phiên cũ.
+- Quên mật khẩu (UC9.3): hệ thống khởi tạo lại mật khẩu và gửi mật khẩu mới tới email của tài khoản (không hiện trên màn hình); email chưa đăng ký thì báo lỗi. Trang quản trị có chức năng tương tự cho nhân viên. Đổi mật khẩu hủy phiên cũ.
 - Tìm kiếm không phân biệt dấu, lọc danh mục/khoảng giá, sắp xếp giá.
 - Xem chi tiết bánh: ảnh, mô tả, thành phần, dị ứng, bảo quản, tồn kho và đánh giá.
 - Lưu/bỏ yêu thích và giỏ hàng theo từng tài khoản, giữ sau khi tải lại trang hoặc đăng nhập lại.
@@ -54,9 +54,9 @@ API phục vụ bundle từ `dist/`. Server lắng nghe loopback; khi triển kh
 
 ## Email khôi phục mật khẩu
 
-Development không cần SMTP: thư được ghi **chỉ trên máy chủ** vào `data/dev-mailbox.jsonl` (bị Git bỏ qua). Để thử quên mật khẩu: gửi yêu cầu trên web, mở liên kết của email mới nhất trong file này. File chứa liên kết nhạy cảm; không commit/chia sẻ. Không có đường API công khai để đọc thư.
+Development không cần SMTP: thư được ghi **chỉ trên máy chủ** vào `data/dev-mailbox.jsonl` (bị Git bỏ qua). Để thử quên mật khẩu: gửi yêu cầu trên web, rồi xem mật khẩu mới trong email cuối cùng của file này. File chứa mật khẩu; không commit/chia sẻ. Không có đường API công khai để đọc thư.
 
-Muốn gửi email thật, cấu hình `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` và nếu cần `SMTP_USER`, `SMTP_PASSWORD` trong `.env`. Chế độ production không dùng hộp thư giả, trả thông báo chưa cấu hình nếu thiếu SMTP. Không gửi mật khẩu mới trực tiếp cho người dùng.
+Muốn gửi email thật, cấu hình `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` và nếu cần `SMTP_USER`, `SMTP_PASSWORD` trong `.env`. Chế độ production không dùng hộp thư giả, trả thông báo chưa cấu hình nếu thiếu SMTP. Mật khẩu mới chỉ được lưu sau khi gửi email thành công, nên lỗi gửi thư không làm mất quyền truy cập.
 
 ## VNPay
 
@@ -109,11 +109,13 @@ npm run db:import   # dựng lại data/rookie.sqlite từ database/rookie.sql (
 | `products` | Sản phẩm: tên, mô tả, giá, ảnh, tồn kho, trạng thái | PK `id`; FK `category_id` → `categories` |
 | `cart` | Giỏ hàng | PK (`user_id`, `product_id`); FK → `users`, `products` |
 | `favorites` | Bánh yêu thích | PK (`user_id`, `product_id`) |
-| `orders` | Đơn hàng: trạng thái, thanh toán, địa chỉ giao (JSON), tiền | PK `id`; FK `user_id` → `users` |
+| `orders` | Đơn hàng: trạng thái, thanh toán, địa chỉ giao (JSON), tiền, nhân viên phụ trách | PK `id`; FK `user_id` → `users`, `staff_id` → `staff` (có thể trống) |
 | `order_items` | Chi tiết đơn: tên, giá, số lượng tại thời điểm đặt | PK (`order_id`, `line`); FK → `orders` (CASCADE), `products` (SET NULL) |
 | `order_events` | Lịch sử trạng thái đơn | FK `order_id` → `orders` |
+| `payments` | ThanhToan: từng giao dịch của đơn (phương thức, số tiền, trạng thái, ngày) | FK `order_id` → `orders` (CASCADE) |
 | `payment_attempts` | Phiên thanh toán VNPay đang giữ hàng (bản chụp JSON tạm) | PK `id`; FK `user_id` → `users` |
-| `reviews` | Đánh giá 1–5 sao và phản hồi của tiệm (`reply`) | UNIQUE (`user_id`, `product_id`) |
+| `reviews` | Đánh giá 1–5 sao, nhận xét không bắt buộc | UNIQUE (`user_id`, `product_id`) |
+| `review_replies` | PhanHoi: phản hồi của nhân viên cho đánh giá, sửa được | FK → `reviews` (CASCADE), `staff` |
 | `purchases` | Phiếu nhập hàng | PK `id` |
 | `purchase_items` | Chi tiết phiếu nhập: số lượng, giá nhập | PK (`purchase_id`, `line`); FK → `purchases` (CASCADE), `products` (SET NULL) |
 | `settings` | Cài đặt cửa hàng (khóa – giá trị JSON) | PK `key` |
@@ -136,12 +138,12 @@ Chức năng theo báo cáo DoAn_HDT:
 - **Phân quyền:** vai trò Quản trị viên (toàn quyền) và Nhân viên. Quản trị viên chọn quyền cho từng nhân viên: Thống kê, Đơn hàng, Sản phẩm, Danh mục, Khách hàng, Đánh giá, Nhập hàng. Nhân viên, Cài đặt, xóa và thống kê đánh giá chỉ dành cho quản trị viên. Máy chủ kiểm tra quyền ở mọi API.
 - **Tổng quan:** doanh thu, số đơn, giá trị TB/đơn, số khách, biểu đồ 30 ngày, bánh bán chạy, trạng thái đơn, sắp hết hàng.
 - **Thống kê doanh thu:** chọn khoảng ngày, nhóm theo ngày/tháng/năm; biểu đồ, bảng số liệu, doanh thu theo danh mục, top 10 bánh. Doanh thu chỉ tính đơn đã giao thành công (COD thu tiền khi giao), ghi vào ngày giao, theo giờ Việt Nam; ô "Chờ giao" cho biết tiền của các đơn đang xử lý.
-- **Đơn hàng:** tìm (mã, tên, email, SĐT), lọc trạng thái và ngày, xem chi tiết; xác nhận → đang chuẩn bị → đang giao → đã giao, hoặc hủy (hoàn tồn kho, có xác nhận).
+- **Đơn hàng:** tìm (mã, tên, email, SĐT), lọc trạng thái và ngày, xem chi tiết; xác nhận → đang chuẩn bị → đang giao → đã giao, hoặc hủy (hoàn tồn kho, có xác nhận). Nhân viên đầu tiên xử lý đơn được ghi là nhân viên phụ trách.
 - **Sản phẩm:** thêm, sửa, xóa, ẩn/bán lại, xem chi tiết; tìm và lọc theo tên, danh mục, khoảng giá, trạng thái (còn hàng/hết hàng/ngừng kinh doanh). Ảnh chọn từ ảnh có sẵn hoặc đường link https.
 - **Nhập hàng:** tạo phiếu nhập (nhà cung cấp, nhiều dòng bánh, số lượng, giá nhập), tồn kho được cộng ngay trong một giao dịch; xem, tìm, lọc theo ngày và chi tiết phiếu. Phiếu không sửa/xóa được để giữ lịch sử kho. Có quyền riêng "Nhập hàng" để cấp cho nhân viên.
-- **Danh mục:** thêm, sửa (đổi tên cập nhật luôn sản phẩm), xóa (chặn khi còn sản phẩm), tìm. Bộ lọc danh mục ở trang khách lấy từ đây.
+- **Danh mục:** bấm vào danh mục để xem mô tả và các bánh thuộc danh mục; thêm, sửa (đổi tên cập nhật luôn sản phẩm), xóa (chặn khi còn sản phẩm), tìm. Bộ lọc danh mục ở trang khách lấy từ đây.
 - **Khách hàng:** danh sách, tìm, xem chi tiết và lịch sử mua hàng, thêm, sửa thông tin, khóa/mở khóa (khách bị khóa bị đăng xuất và không đăng nhập được).
-- **Đánh giá:** xem, lọc theo sao/trạng thái, phản hồi; quản trị viên xem thống kê và xóa đánh giá.
+- **Đánh giá:** xem, lọc theo sao/trạng thái, phản hồi (ghi lại nhân viên trả lời); quản trị viên xem thống kê và xóa đánh giá.
 - **Nhân viên:** thêm, sửa, xóa, tìm, xem chi tiết, vô hiệu hóa, đặt lại mật khẩu. Hệ thống luôn giữ ít nhất một quản trị viên đang hoạt động.
 - **Cài đặt:** thông tin cửa hàng (hiện ở chân trang khách), banner thông báo, bật/tắt COD và VNPay, phí giao hàng và mức miễn phí, tạm đóng/mở cửa hàng (khách không thêm giỏ/đặt bánh được), tải bản sao lưu `.sql` (khôi phục: `sqlite3 data/rookie.sqlite < file.sql`).
 - **Tài khoản:** xem thông tin, sửa họ tên/SĐT, đổi mật khẩu.

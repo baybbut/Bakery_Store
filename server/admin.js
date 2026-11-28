@@ -75,6 +75,14 @@ export function mountAdmin(app, c) {
     res.clearCookie("rookie_admin", { path: "/" });
     res.json({ ok: true });
   });
+  app.post("/api/admin/forgot", limit, async (req, res, next) => {
+    try {
+      await c.resetPassword("staff", "staff_sessions", "staff_id", email(req.body.email));
+      res.json({ message: "Mật khẩu mới đã được gửi tới email của tài khoản quản trị." });
+    } catch (e) {
+      next(e);
+    }
+  });
   app.use("/api/admin", (req, res, next) => {
     const t = cookieToken(req);
     req.staff =
@@ -198,7 +206,7 @@ export function mountAdmin(app, c) {
     res.json({
       orders: db
         .prepare(
-          "SELECT o.*,u.name customer,u.email,u.phone FROM orders o JOIN users u ON u.id=o.user_id ORDER BY o.created DESC",
+          "SELECT o.*,u.name customer,u.email,u.phone,s.name staffName FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN staff s ON s.id=o.staff_id ORDER BY o.created DESC",
         )
         .all()
         .map(c.detail),
@@ -213,9 +221,18 @@ export function mountAdmin(app, c) {
       // payment_review orders never reserved stock: reserve on accept, nothing to restore on cancel.
       if (o.status === "payment_review" && status === "processing") c.reserve(itemsOf(db, o.id));
       if (status === "cancelled" && o.status !== "payment_review") c.restore(itemsOf(db, o.id));
-      db.prepare("UPDATE orders SET status=?,payment_status=? WHERE id=?").run(
+      // The first staff member who handles the order becomes the one in charge of it.
+      if (status === "delivered")
+        db.prepare("UPDATE payments SET status='paid',created=? WHERE order_id=? AND status='pending'").run(
+          new Date().toISOString(),
+          o.id,
+        );
+      if (status === "cancelled")
+        db.prepare("UPDATE payments SET status='cancelled' WHERE order_id=? AND status='pending'").run(o.id);
+      db.prepare("UPDATE orders SET status=?,payment_status=?,staff_id=COALESCE(staff_id,?) WHERE id=?").run(
         status,
         status === "delivered" ? "paid" : o.payment_status,
+        req.staff.id,
         o.id,
       );
       db.prepare("INSERT INTO order_events(order_id,status,created) VALUES(?,?,?)").run(
@@ -233,7 +250,11 @@ export function mountAdmin(app, c) {
       .prepare(
         "SELECT c.*,(SELECT COUNT(*) FROM products p WHERE p.category_id=c.id) products FROM categories c ORDER BY c.id",
       )
-      .all();
+      .all()
+      .map((c) => ({
+        ...c,
+        items: db.prepare("SELECT id,name,price,stock,active FROM products WHERE category_id=? ORDER BY id").all(c.id),
+      }));
   const categoryInput = (b) => {
     const r = { name: text(b.name, 50), description: text(b.description, 500) };
     if (r.name.length < 2) fail("Tên danh mục cần ít nhất 2 ký tự.");
@@ -325,7 +346,11 @@ export function mountAdmin(app, c) {
     const id = Number(req.params.id);
     transaction(db, () => {
       if (!db.prepare("SELECT 1 FROM products WHERE id=?").get(id)) fail("Không tìm thấy bánh.", 404);
-      // Orders keep their own item snapshot; only live references to the product go.
+      // Report 1.5.2.5: products with order or purchase history are hidden, never hard-deleted.
+      if (
+        db.prepare("SELECT 1 FROM order_items WHERE product_id=? UNION SELECT 1 FROM purchase_items WHERE product_id=?").get(id, id)
+      )
+        fail("Bánh đã có trong đơn hàng hoặc phiếu nhập nên không thể xóa. Hãy dùng chức năng Ẩn.", 409);
       for (const t of ["cart", "favorites", "reviews"])
         db.prepare(`DELETE FROM ${t} WHERE product_id=?`).run(id);
       db.prepare("DELETE FROM products WHERE id=?").run(id);
@@ -444,15 +469,41 @@ export function mountAdmin(app, c) {
     res.json({
       reviews: db
         .prepare(
-          "SELECT r.id,r.rating,r.content,r.created,r.reply,r.product_id,u.name,p.name product FROM reviews r JOIN users u ON u.id=r.user_id JOIN products p ON p.id=r.product_id ORDER BY r.created DESC",
+          "SELECT r.id,r.rating,r.content,r.created,r.product_id,u.name,p.name product FROM reviews r JOIN users u ON u.id=r.user_id JOIN products p ON p.id=r.product_id ORDER BY r.created DESC",
         )
         .all()
+        .map((r) => ({
+          ...r,
+          replies: db
+            .prepare(
+              "SELECT x.id,x.content,x.created,x.updated,s.name staff FROM review_replies x LEFT JOIN staff s ON s.id=x.staff_id WHERE x.review_id=? ORDER BY x.id",
+            )
+            .all(r.id),
+        })),
     }),
   );
-  app.put("/api/admin/reviews/:id/reply", can("reviews"), (req, res) => {
-    const reply = text(req.body.reply, 1000);
-    const r = db.prepare("UPDATE reviews SET reply=? WHERE id=?").run(reply || null, text(req.params.id, 100));
-    if (!r.changes) fail("Không tìm thấy đánh giá.", 404);
+  const replyText = (b) => {
+    const t = text(b.content, 1000);
+    if (!t) fail("Vui lòng nhập nội dung phản hồi.");
+    return t;
+  };
+  app.post("/api/admin/reviews/:id/replies", can("reviews"), (req, res) => {
+    const content = replyText(req.body);
+    if (!db.prepare("SELECT 1 FROM reviews WHERE id=?").get(text(req.params.id, 100)))
+      fail("Không tìm thấy đánh giá.", 404);
+    db.prepare("INSERT INTO review_replies(review_id,staff_id,content,created) VALUES(?,?,?,?)").run(
+      text(req.params.id, 100),
+      req.staff.id,
+      content,
+      new Date().toISOString(),
+    );
+    res.status(201).json({ ok: true });
+  });
+  app.put("/api/admin/replies/:id", can("reviews"), (req, res) => {
+    const r = db
+      .prepare("UPDATE review_replies SET content=?,updated=? WHERE id=?")
+      .run(replyText(req.body), new Date().toISOString(), Number(req.params.id));
+    if (!r.changes) fail("Không tìm thấy phản hồi.", 404);
     res.json({ ok: true });
   });
   app.delete("/api/admin/reviews/:id", can("reviews"), adminOnly, (req, res) => {
@@ -509,6 +560,12 @@ export function mountAdmin(app, c) {
   app.delete("/api/admin/staff/:id", adminOnly, (req, res) => {
     if (req.params.id === req.staff.id) fail("Không thể tự xóa tài khoản đang đăng nhập.", 409);
     transaction(db, () => {
+      if (
+        db
+          .prepare("SELECT 1 FROM orders WHERE staff_id=? UNION SELECT 1 FROM review_replies WHERE staff_id=?")
+          .get(req.params.id, req.params.id)
+      )
+        fail("Nhân viên đã xử lý đơn hàng hoặc phản hồi đánh giá nên không thể xóa. Hãy vô hiệu hóa tài khoản.", 409);
       const r = db.prepare("DELETE FROM staff WHERE id=?").run(req.params.id);
       if (!r.changes) fail("Không tìm thấy nhân viên.", 404);
       keepAdmin();

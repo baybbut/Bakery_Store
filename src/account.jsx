@@ -9,7 +9,7 @@ const tabs = [
 ];
 const statuses = {
   pending: "Chờ xác nhận",
-  processing: "Đang chuẩn bị",
+  processing: "Đang xử lý",
   shipping: "Đang giao",
   delivered: "Đã giao",
   cancelled: "Đã hủy",
@@ -148,6 +148,7 @@ export function AccountPage({ c, Photo }) {
             className="account-signout"
             disabled={c.busy}
             onClick={() =>
+              confirm("Bạn có chắc muốn đăng xuất?") &&
               c.run(async () => {
                 await api("/auth/logout", { method: "POST" });
                 await c.sync();
@@ -224,7 +225,7 @@ export function AccountPage({ c, Photo }) {
                   <p className="hint">Đang tải đơn hàng…</p>
                 ) : !orders.length ? (
                   <div className="account-empty">
-                    <p>Bạn chưa có đơn bánh nào.</p>
+                    <p>Bạn không có đơn hàng nào.</p>
                     <a className="text-link" href="/#menu">
                       Khám phá tủ bánh →
                     </a>

@@ -193,12 +193,16 @@ export function createApp({ db = openDatabase(), mailSink } = {}) {
     o
       ? {
           ...o,
+          staff_id: undefined, // internal id; admins see the name via staffName
           shipping: JSON.parse(o.shipping),
           items: itemsOf(db, o.id),
           events: db
             .prepare(
               "SELECT status,created FROM order_events WHERE order_id=? ORDER BY id",
             )
+            .all(o.id),
+          payments: db
+            .prepare("SELECT method,amount,status,created FROM payments WHERE order_id=? ORDER BY id")
             .all(o.id),
         }
       : null;
@@ -273,6 +277,10 @@ export function createApp({ db = openDatabase(), mailSink } = {}) {
     s.items.forEach((p, n) =>
       line.run(id, n + 1, p.id, p.name, p.type || "", p.img || "", p.price, p.qty),
     );
+    // ThanhToan: COD is collected on delivery; a VNPay order exists only after a successful payment.
+    db.prepare(
+      "INSERT INTO payments(order_id,method,amount,status,created,ref) VALUES(?,?,?,?,?,?)",
+    ).run(id, payment, s.total, paymentStatus === "paid" ? "paid" : "pending", created, payment === "vnpay" ? id : null);
     db.prepare(
       "INSERT INTO order_events(order_id,status,created) VALUES(?,?,?)",
     ).run(id, status, created);
@@ -368,83 +376,51 @@ export function createApp({ db = openDatabase(), mailSink } = {}) {
     res.clearCookie("rookie_session", { path: "/" });
     res.json({ ok: true });
   });
+  async function sendMail(mail) {
+    if (mailSink) return mailSink(mail);
+    if (process.env.SMTP_HOST)
+      return nodemailer
+        .createTransport({
+          host: process.env.SMTP_HOST,
+          port: Number(process.env.SMTP_PORT || 587),
+          secure: process.env.SMTP_PORT === "465",
+          auth: process.env.SMTP_USER
+            ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD }
+            : undefined,
+        })
+        .sendMail({ ...mail, from: process.env.SMTP_FROM });
+    mkdirSync(resolve("data"), { recursive: true });
+    appendFileSync(resolve("data/dev-mailbox.jsonl"), JSON.stringify(mail) + "\n", { mode: 0o600 });
+  }
+  // UC9.3 / 1.1.1: reset the account to a fresh initial password and send it to the account's
+  // own email. Never shown on screen, otherwise anyone knowing an email could take the account.
+  async function resetPassword(table, sessionTable, owner, address) {
+    if (!validEmail(address)) fail("Email không hợp lệ.");
+    if (process.env.NODE_ENV === "production" && !process.env.SMTP_HOST && !mailSink)
+      fail("Chức năng email chưa được cấu hình. Vui lòng liên hệ tiệm.", 503);
+    const u = db.prepare(`SELECT * FROM ${table} WHERE email=?`).get(address);
+    if (!u) fail("Không tìm thấy tài khoản với email này.", 404);
+    const initial = "Rk" + randomBytes(5).toString("hex") + "7";
+    await sendMail({
+      to: u.email,
+      subject: "Rookie — Mật khẩu mới",
+      text: `Mật khẩu của bạn đã được khởi tạo lại: ${initial}
+Hãy đăng nhập và đổi sang mật khẩu của riêng bạn.
+Nếu không yêu cầu, hãy liên hệ tiệm ngay.`,
+    });
+    // Saved only after the email went out, so a mail failure never locks the owner out.
+    transaction(db, () => {
+      db.prepare(`UPDATE ${table} SET password=? WHERE id=?`).run(encode(initial), u.id);
+      db.prepare(`DELETE FROM ${sessionTable} WHERE ${owner}=?`).run(u.id);
+    });
+  }
   app.post("/api/auth/forgot", limit, async (req, res, next) => {
     try {
-      const address = email(req.body.email);
-      if (!validEmail(address)) fail("Email không hợp lệ.");
-      const u = db.prepare("SELECT * FROM users WHERE email=?").get(address);
-      if (
-        process.env.NODE_ENV === "production" &&
-        !process.env.SMTP_HOST &&
-        !mailSink
-      )
-        fail("Chức năng email chưa được cấu hình. Vui lòng liên hệ tiệm.", 503);
-      if (u) {
-        const token = randomBytes(32).toString("hex");
-        transaction(db, () => {
-          db.prepare("DELETE FROM resets WHERE user_id=?").run(u.id);
-          db.prepare("INSERT INTO resets VALUES(?,?,?)").run(
-            hash(token),
-            u.id,
-            Date.now() + 1800000,
-          );
-        });
-        const url =
-          (process.env.APP_URL || "http://localhost:5173") + "/?reset=" + token;
-        const mail = {
-          to: u.email,
-          subject: "Rookie — Đặt lại mật khẩu",
-          text: `Mở liên kết để đặt lại mật khẩu (hết hạn sau 30 phút): ${url}\nNếu không yêu cầu, hãy bỏ qua email này.`,
-        };
-        if (mailSink) await mailSink(mail);
-        else if (process.env.SMTP_HOST) {
-          await nodemailer
-            .createTransport({
-              host: process.env.SMTP_HOST,
-              port: Number(process.env.SMTP_PORT || 587),
-              secure: process.env.SMTP_PORT === "465",
-              auth: process.env.SMTP_USER
-                ? {
-                    user: process.env.SMTP_USER,
-                    pass: process.env.SMTP_PASSWORD,
-                  }
-                : undefined,
-            })
-            .sendMail({ ...mail, from: process.env.SMTP_FROM });
-        } else {
-          mkdirSync(resolve("data"), { recursive: true });
-          appendFileSync(
-            resolve("data/dev-mailbox.jsonl"),
-            JSON.stringify(mail) + "\n",
-            { mode: 0o600 },
-          );
-        }
-      }
-      res.json({
-        message:
-          "Nếu email đã đăng ký, hướng dẫn khôi phục sẽ được gửi. Liên kết có hiệu lực 30 phút.",
-      });
+      await resetPassword("users", "sessions", "user_id", email(req.body.email));
+      res.json({ message: "Mật khẩu mới đã được gửi tới email của bạn. Hãy đăng nhập và đổi mật khẩu." });
     } catch (e) {
       next(e);
     }
-  });
-  app.post("/api/auth/reset", limit, (req, res) => {
-    const p = password(req.body.password);
-    if (p !== req.body.confirm) fail("Xác nhận mật khẩu không trùng khớp.");
-    const r = db
-      .prepare("SELECT * FROM resets WHERE token=? AND expires>?")
-      .get(hash(text(req.body.token, 100)), Date.now());
-    if (!r) fail("Liên kết không hợp lệ hoặc đã hết hạn.");
-    transaction(db, () => {
-      db.prepare("UPDATE users SET password=? WHERE id=?").run(
-        encode(p),
-        r.user_id,
-      );
-      db.prepare("DELETE FROM resets WHERE user_id=?").run(r.user_id);
-      db.prepare("DELETE FROM sessions WHERE user_id=?").run(r.user_id);
-    });
-    res.clearCookie("rookie_session", { path: "/" });
-    res.json({ ok: true });
   });
   app.patch("/api/profile", auth, (req, res) => {
     const p = validateProfile(req.body);
@@ -760,6 +736,7 @@ export function createApp({ db = openDatabase(), mailSink } = {}) {
         fail("Chỉ có thể tự hủy đơn chưa xác nhận và chưa thanh toán.", 409);
       restore(itemsOf(db, o.id));
       db.prepare("UPDATE orders SET status='cancelled' WHERE id=?").run(o.id);
+      db.prepare("UPDATE payments SET status='cancelled' WHERE order_id=? AND status='pending'").run(o.id);
       db.prepare(
         "INSERT INTO order_events(order_id,status,created) VALUES(?,?,?)",
       ).run(o.id, "cancelled", new Date().toISOString());
@@ -776,9 +753,15 @@ export function createApp({ db = openDatabase(), mailSink } = {}) {
     const p = product(req.params.id),
       reviews = db
         .prepare(
-          "SELECT r.id,r.rating,r.content,r.created,r.reply,u.name FROM reviews r JOIN users u ON u.id=r.user_id WHERE product_id=? ORDER BY created DESC",
+          "SELECT r.id,r.rating,r.content,r.created,u.name FROM reviews r JOIN users u ON u.id=r.user_id WHERE product_id=? ORDER BY created DESC",
         )
-        .all(p.id);
+        .all(p.id)
+        .map((r) => ({
+          ...r,
+          replies: db
+            .prepare("SELECT content,created FROM review_replies WHERE review_id=? ORDER BY id")
+            .all(r.id),
+        }));
     const purchased = req.user && bought(req.user.id, p.id);
     const reviewed =
       req.user &&
@@ -825,7 +808,7 @@ export function createApp({ db = openDatabase(), mailSink } = {}) {
   });
   mountAdmin(app, {
     db, limit, dummy, detail, reserve, restore, expirePayments,
-    validateProfile, fail, text, email, validEmail, validPhone, password, encode, matches, hash,
+    validateProfile, fail, text, email, validEmail, validPhone, password, encode, matches, hash, resetPassword,
   });
   app.use("/api", (req, res) =>
     res.status(404).json({ error: "Không tìm thấy chức năng." }),
@@ -841,7 +824,6 @@ export function createApp({ db = openDatabase(), mailSink } = {}) {
         "/dang-nhap",
         "/dang-ky",
         "/quen-mat-khau",
-        "/dat-lai-mat-khau",
       ],
       (req, res) => res.sendFile(resolve("dist/index.html")),
     );
@@ -858,7 +840,7 @@ export function createApp({ db = openDatabase(), mailSink } = {}) {
     res.status(err.status || 500).json({
       error: err.status
         ? err.message
-        : "Không thể xử lý yêu cầu. Vui lòng thử lại.",
+        : "Hệ thống đang bị lỗi. Vui lòng trở lại sau ít phút.",
     });
   });
 

@@ -29,12 +29,18 @@ const actionLabel = {
 };
 const images = { "hero.jpg": "Bánh kem", "berry.jpg": "Red velvet", "cake.jpg": "Bánh nhỏ", "toast.jpg": "Croissant", "memory.jpg": "Bánh trà", "doughnuts.jpg": "Donut" };
 
+// UC16 4.1: if the session expired mid-work, go back to the login form.
+const adminApi = (path, opts) =>
+  api(path, opts).catch((e) => {
+    if (e.status === 401 && !["/admin/login", "/admin/forgot"].includes(path)) dispatchEvent(new Event("rk-expired"));
+    throw e;
+  });
 function useLoad(path) {
   const [data, setData] = useState(null),
     [error, setError] = useState("");
   const reload = useCallback(
     () =>
-      api(path)
+      adminApi(path)
         .then((d) => (setData(d), setError("")))
         .catch((e) => setError(e.message)),
     [path],
@@ -91,22 +97,56 @@ function Check({ label, checked, onChange }) {
     </label>
   );
 }
+// UC2.3/UC3.3/UC4.6/UC6.1.5: search runs on the "Tìm kiếm" button; empty or meaningless input asks to retype.
+function SearchBox({ label, placeholder, onSearch }) {
+  const [v, setV] = useState(""),
+    [err, setErr] = useState("");
+  const submit = (e) => {
+    e.preventDefault();
+    if (!/[\p{L}\p{N}]/u.test(v)) return setErr("Vui lòng nhập thông tin hợp lệ để tìm kiếm.");
+    setErr("");
+    onSearch(v.trim());
+  };
+  return (
+    <form className="rk-search" role="search" onSubmit={submit}>
+      <input placeholder={placeholder} value={v} onChange={(e) => setV(e.target.value)} aria-label={label} aria-invalid={!!err} />
+      <button className="rk-btn">Tìm kiếm</button>
+      {v && <button type="button" className="rk-btn" onClick={() => (setV(""), setErr(""), onSearch(""))}>Xóa</button>}
+      {err && <span className="rk-field-error" role="alert">{err}</span>}
+    </form>
+  );
+}
 const binder = (obj, set) => (k) => ({ value: obj[k], onChange: (v) => set({ ...obj, [k]: v }) });
 const Loading = ({ error }) => (error ? <p className="rk-error">{error}</p> : <p className="rk-muted">Đang tải…</p>);
 
-function Login({ onDone }) {
-  const [error, setError] = useState(""),
+function Login({ onDone, notice }) {
+  const [error, setError] = useState(notice || ""),
+    [ok, setOk] = useState(""),
+    [missing, setMissing] = useState({}),
+    [forgot, setForgot] = useState(false),
     [busy, setBusy] = useState(false);
   async function submit(e) {
     e.preventDefault();
-    const f = new FormData(e.currentTarget);
-    if (!f.get("email") || !f.get("password")) return setError("Vui lòng nhập email và mật khẩu.");
+    const f = new FormData(e.currentTarget),
+      email = String(f.get("email") || "").trim(),
+      password = String(f.get("password") || "");
+    const miss = { email: !email, password: !forgot && !password };
+    setMissing(miss);
+    setError("");
+    setOk("");
+    if (miss.email || miss.password) return;
     setBusy(true);
     try {
-      await api("/admin/login", { method: "POST", body: { email: f.get("email"), password: f.get("password") } });
-      onDone();
+      if (forgot) {
+        setOk((await adminApi("/admin/forgot", { method: "POST", body: { email } })).message);
+        setForgot(false);
+      } else {
+        await adminApi("/admin/login", { method: "POST", body: { email, password } });
+        await onDone();
+      }
     } catch (err) {
       setError(err.message);
+    } finally {
       setBusy(false);
     }
   }
@@ -141,18 +181,28 @@ function Login({ onDone }) {
           <p className="rk-muted">Đăng nhập để chăm chút cho tiệm bánh của bạn.</p>
           <label>
             Email
-            <input name="email" type="email" autoComplete="username" />
+            <input name="email" type="email" autoComplete="username" aria-invalid={!!missing.email} aria-describedby="rk-email-err" />
+            {missing.email && <span id="rk-email-err" className="rk-field-error">Vui lòng nhập email.</span>}
           </label>
-          <label>
-            Mật khẩu
-            <input name="password" type="password" autoComplete="current-password" />
-          </label>
+          {!forgot && (
+            <label>
+              Mật khẩu
+              <input name="password" type="password" autoComplete="current-password" aria-invalid={!!missing.password} aria-describedby="rk-pass-err" />
+              {missing.password && <span id="rk-pass-err" className="rk-field-error">Vui lòng nhập mật khẩu.</span>}
+            </label>
+          )}
           {error && <p className="rk-error" role="alert">{error}</p>}
+          {ok && <p className="rk-ok" role="status">{ok}</p>}
           <button type="submit" className="rk-btn primary" disabled={busy}>
-            {busy ? "Đang đăng nhập…" : "Vào góc quản trị →"}
+            {busy ? "Đang xử lý…" : forgot ? "Gửi mật khẩu mới" : "Vào góc quản trị →"}
+          </button>
+          <button type="button" className="rk-link" onClick={() => (setForgot(!forgot), setError(""), setOk(""), setMissing({}))}>
+            {forgot ? "← Quay lại đăng nhập" : "Quên mật khẩu?"}
           </button>
           <p className="rk-login-hint">
-            Dành cho quản trị viên và nhân viên của Rookie. Quên mật khẩu? Liên hệ quản trị viên để được cấp lại.
+            {forgot
+              ? "Nhập email tài khoản quản trị, hệ thống sẽ gửi mật khẩu khởi tạo lại tới email đó."
+              : "Dành cho quản trị viên và nhân viên của Rookie."}
           </p>
         </form>
         <p className="rk-login-signature">A little care. A lot of love. ♡</p>
@@ -293,7 +343,7 @@ function Orders() {
     [open, setOpen] = useState(null);
   async function move(id, status) {
     if (status === "cancelled" && !confirm(`Hủy đơn ${id}? Tồn kho sẽ được hoàn lại.`)) return;
-    if (await run(() => api(`/admin/orders/${id}/status`, { method: "POST", body: { status } }), `Đã cập nhật đơn ${id}: ${statuses[status]}.`)) reload();
+    if (await run(() => adminApi(`/admin/orders/${id}/status`, { method: "POST", body: { status } }), status === "processing" ? "Xác nhận đơn hàng thành công." : `Đã cập nhật đơn ${id}: ${statuses[status]}.`)) reload();
   }
   if (!d) return <Loading error={error} />;
   const day = (o) => new Date(Date.parse(o.created) + 7 * 3600000).toISOString().slice(0, 10);
@@ -309,7 +359,7 @@ function Orders() {
     <>
       <div className="rk-head">
         <h2>Đơn hàng</h2>
-        <input placeholder="Mã đơn, tên, email, SĐT…" value={f.q} onChange={set("q")} aria-label="Tìm đơn" />
+        <SearchBox label="Tìm đơn" placeholder="Mã đơn, tên, email, SĐT…" onSearch={(q) => setF({ ...f, q })} />
         <select value={f.status} onChange={set("status")} aria-label="Lọc trạng thái">
           <option value="">Tất cả trạng thái</option>
           {Object.entries(statuses).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -321,7 +371,7 @@ function Orders() {
       {note}
       <div className="rk-card rk-scroll">
         <table>
-          <thead><tr><th>Mã đơn</th><th>Ngày đặt</th><th>Khách</th><th>Tổng</th><th>Thanh toán</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+          <thead><tr><th>Mã đơn</th><th>Ngày đặt</th><th>Khách</th><th>Tổng</th><th>Thanh toán</th><th>Trạng thái</th><th>Phụ trách</th><th>Thao tác</th></tr></thead>
           <tbody>
             {list.map((o) => (
               <React.Fragment key={o.id}>
@@ -332,18 +382,19 @@ function Orders() {
                   <td>{money(o.total)}</td>
                   <td>{o.payment.toUpperCase()} · {o.payment_status === "paid" ? "đã trả" : "chưa trả"}</td>
                   <td><span className={"rk-tag " + o.status}>{statuses[o.status]}</span></td>
+                  <td>{o.staffName || "—"}</td>
                   <td className="rk-actions">
                     {(next[o.status] || []).map((s) => (
                       <button key={s} className={"rk-btn small" + (s === "cancelled" ? " danger" : "")} onClick={() => move(o.id, s)}>{actionLabel[s]}</button>
                     ))}
                   </td>
                 </tr>
-                {open === o.id && <tr className="rk-detail"><td colSpan={7}><OrderDetail o={o} /></td></tr>}
+                {open === o.id && <tr className="rk-detail"><td colSpan={8}><OrderDetail o={o} /></td></tr>}
               </React.Fragment>
             ))}
           </tbody>
         </table>
-        {!list.length && <p className="rk-muted">Không tìm thấy đơn hàng phù hợp.</p>}
+        {!list.length && <p className={f.q ? "rk-error" : "rk-muted"} role={f.q ? "alert" : undefined}>Không tìm thấy đơn hàng phù hợp.</p>}
       </div>
     </>
   );
@@ -351,18 +402,21 @@ function Orders() {
 function OrderDetail({ o }) {
   return (
     <>
-      <p><b>Khách:</b> {o.customer} · {o.email}</p>
+      <p><b>Khách:</b> {o.customer} · {o.email} · <b>Nhân viên phụ trách:</b> {o.staffName || "chưa có"}</p>
       <p><b>Nhận hàng:</b> {o.shipping.name} · {o.shipping.phone} · {o.shipping.address}</p>
       {o.shipping.note && <p><b>Ghi chú:</b> {o.shipping.note}</p>}
       <ul>{o.items.map((i) => <li key={i.id}>{i.qty} × {i.name} — {money(i.qty * i.price)}</li>)}</ul>
       <p>Tạm tính {money(o.subtotal)} · Phí giao {money(o.fee)} · <b>Tổng {money(o.total)}</b></p>
       {o.status === "cancelled" && o.payment_status === "paid" && <p className="rk-error">Đơn đã thanh toán online — cần hoàn tiền cho khách.</p>}
       <p className="rk-muted">{o.events.map((e) => `${statuses[e.status]} (${date(e.created)})`).join(" → ")}</p>
+      <h4>Thanh toán</h4>
+      <ul>{o.payments.map((p, i) => <li key={i}>{p.method.toUpperCase()} · {money(p.amount)} · {paymentLabel[p.status]} · {date(p.created)}</li>)}</ul>
     </>
   );
 }
 
 const blankProduct = { name: "", type: "", note: "", description: "", ingredients: "", allergens: "", storage: "", price: 100000, stock: 10, img: "cake.jpg", active: true };
+const paymentLabel = { pending: "chờ thanh toán", paid: "đã thanh toán", failed: "thất bại", cancelled: "đã hủy" };
 const productStatus = (p) => (!p.active ? "Ngừng kinh doanh" : p.stock ? "Còn hàng" : "Hết hàng");
 function Products() {
   const [d, , error, setData] = useLoad("/admin/products");
@@ -370,26 +424,28 @@ function Products() {
   const [run, note] = useAction();
   const [edit, setEdit] = useState(null),
     [open, setOpen] = useState(null),
-    [f, setF] = useState({ q: "", type: "", min: "", max: "", status: "" });
+    [f, setF] = useState({ q: "", type: "", min: "", max: "", status: "" }),
+    [showHidden, setShowHidden] = useState(false);
   const save = async (e) => {
     e.preventDefault();
     const body = { ...edit, price: Number(edit.price), stock: Number(edit.stock) };
-    const r = await run(() => api("/admin/products" + (edit.id ? "/" + edit.id : ""), { method: edit.id ? "PUT" : "POST", body }), edit.id ? "Đã lưu thay đổi." : "Đã thêm bánh mới.");
+    const r = await run(() => adminApi("/admin/products" + (edit.id ? "/" + edit.id : ""), { method: edit.id ? "PUT" : "POST", body }), edit.id ? "Đã lưu thay đổi." : "Đã thêm bánh mới.");
     if (r) setData(r), setEdit(null);
   };
   const toggle = async (p) => {
-    const r = await run(() => api("/admin/products/" + p.id, { method: "PUT", body: { ...p, active: !p.active } }), p.active ? `Đã ẩn ${p.name}.` : `Đã mở bán lại ${p.name}.`);
+    const r = await run(() => adminApi("/admin/products/" + p.id, { method: "PUT", body: { ...p, active: !p.active } }), p.active ? `Đã ẩn ${p.name}.` : `Đã mở bán lại ${p.name}.`);
     if (r) setData(r);
   };
   const remove = async (p) => {
     if (!confirm(`Xóa vĩnh viễn "${p.name}"? Đánh giá và giỏ hàng chứa bánh này cũng bị xóa. Đơn hàng cũ vẫn giữ nguyên.`)) return;
-    const r = await run(() => api("/admin/products/" + p.id, { method: "DELETE" }), `Đã xóa ${p.name}.`);
+    const r = await run(() => adminApi("/admin/products/" + p.id, { method: "DELETE" }), `Đã xóa ${p.name}.`);
     if (r) setData(r);
   };
   if (!d) return <Loading error={error} />;
   const catNames = (cats?.categories || []).map((c) => c.name);
   const list = d.products.filter(
     (p) =>
+      (p.active || showHidden || f.status === "Ngừng kinh doanh") &&
       has(f.q, p.name, p.note, p.type) &&
       (!f.type || p.type === f.type) &&
       (!f.min || p.price >= Number(f.min)) &&
@@ -406,7 +462,7 @@ function Products() {
         <button className="rk-btn primary" onClick={() => setEdit({ ...blankProduct, type: catNames[0] || "" })}>+ Thêm bánh</button>
       </div>
       <div className="rk-head rk-filters">
-        <input placeholder="Tìm tên bánh…" value={f.q} onChange={set("q")} aria-label="Tìm bánh" />
+        <SearchBox label="Tìm bánh" placeholder="Tìm tên bánh…" onSearch={(q) => setF({ ...f, q })} />
         <select value={f.type} onChange={set("type")} aria-label="Lọc danh mục">
           <option value="">Mọi danh mục</option>
           {catNames.map((c) => <option key={c}>{c}</option>)}
@@ -417,6 +473,7 @@ function Products() {
           <option value="">Mọi trạng thái</option>
           <option>Còn hàng</option><option>Hết hàng</option><option>Ngừng kinh doanh</option>
         </select>
+        <Check label="Hiện bánh đã ẩn" checked={showHidden} onChange={setShowHidden} />
       </div>
       {note}
       {edit && (
@@ -475,7 +532,7 @@ function Products() {
             ))}
           </tbody>
         </table>
-        {!list.length && <p className="rk-muted">Không tìm thấy sản phẩm phù hợp.</p>}
+        {!list.length && <p className={f.q ? "rk-error" : "rk-muted"} role={f.q ? "alert" : undefined}>Không tìm thấy sản phẩm phù hợp.</p>}
       </div>
     </>
   );
@@ -485,15 +542,16 @@ function Categories() {
   const [d, , error, setData] = useLoad("/admin/categories");
   const [run, note] = useAction();
   const [edit, setEdit] = useState(null),
+    [open, setOpen] = useState(null),
     [q, setQ] = useState("");
   const save = async (e) => {
     e.preventDefault();
-    const r = await run(() => api("/admin/categories" + (edit.id ? "/" + edit.id : ""), { method: edit.id ? "PUT" : "POST", body: edit }), edit.id ? "Đã lưu danh mục." : "Đã thêm danh mục.");
+    const r = await run(() => adminApi("/admin/categories" + (edit.id ? "/" + edit.id : ""), { method: edit.id ? "PUT" : "POST", body: edit }), edit.id ? "Đã lưu danh mục." : "Đã thêm danh mục.");
     if (r) setData(r), setEdit(null);
   };
   const remove = async (c) => {
     if (!confirm(`Xóa danh mục "${c.name}"?`)) return;
-    const r = await run(() => api("/admin/categories/" + c.id, { method: "DELETE" }), `Đã xóa ${c.name}.`);
+    const r = await run(() => adminApi("/admin/categories/" + c.id, { method: "DELETE" }), `Đã xóa ${c.name}.`);
     if (r) setData(r);
   };
   if (!d) return <Loading error={error} />;
@@ -524,13 +582,25 @@ function Categories() {
           <thead><tr><th>Tên</th><th>Mô tả</th><th>Số bánh</th><th></th></tr></thead>
           <tbody>
             {list.map((c) => (
-              <tr key={c.id}>
-                <td>{c.name}</td><td>{c.description || "—"}</td><td>{c.products}</td>
-                <td className="rk-actions">
-                  <button className="rk-btn small" onClick={() => setEdit({ ...c })}>Sửa</button>
-                  <button className="rk-btn small danger" onClick={() => remove(c)}>Xóa</button>
-                </td>
-              </tr>
+              <React.Fragment key={c.id}>
+                <tr className="rk-clickable" onClick={() => setOpen(open === c.id ? null : c.id)}>
+                  <td><button className="rk-link" onClick={(e) => (e.stopPropagation(), setOpen(open === c.id ? null : c.id))} aria-expanded={open === c.id}>{c.name}</button></td>
+                  <td>{c.description || "—"}</td><td>{c.products}</td>
+                  <td className="rk-actions" onClick={(e) => e.stopPropagation()}>
+                    <button className="rk-btn small" onClick={() => setEdit({ id: c.id, name: c.name, description: c.description })}>Sửa</button>
+                    <button className="rk-btn small danger" onClick={() => remove(c)}>Xóa</button>
+                  </td>
+                </tr>
+                {open === c.id && (
+                  <tr className="rk-detail"><td colSpan={4}>
+                    <h4>Danh mục {c.name}</h4>
+                    <p><b>Mô tả:</b> {c.description || "—"}</p>
+                    {c.items.length ? (
+                      <ul>{c.items.map((p) => <li key={p.id}>{p.name} — {money(p.price)} · tồn {p.stock}{p.active ? "" : " · ngừng kinh doanh"}</li>)}</ul>
+                    ) : <p className="rk-muted">Danh mục chưa có bánh nào.</p>}
+                  </td></tr>
+                )}
+              </React.Fragment>
             ))}
           </tbody>
         </table>
@@ -565,12 +635,12 @@ function Customers() {
     [edit, setEdit] = useState(null);
   const save = async (e) => {
     e.preventDefault();
-    const r = await run(() => api("/admin/customers" + (edit.id ? "/" + edit.id : ""), { method: edit.id ? "PUT" : "POST", body: edit }), edit.id ? "Đã lưu thông tin khách hàng." : "Đã thêm khách hàng.");
+    const r = await run(() => adminApi("/admin/customers" + (edit.id ? "/" + edit.id : ""), { method: edit.id ? "PUT" : "POST", body: edit }), edit.id ? "Đã lưu thông tin khách hàng." : "Đã thêm khách hàng.");
     if (r) setData(r), setEdit(null);
   };
   const lock = async (c) => {
     if (!confirm(c.locked ? `Mở khóa tài khoản ${c.email}?` : `Khóa tài khoản ${c.email}? Khách sẽ bị đăng xuất và không đăng nhập được.`)) return;
-    const r = await run(() => api(`/admin/customers/${c.id}/lock`, { method: "POST", body: { locked: !c.locked } }), c.locked ? "Đã mở khóa." : "Đã khóa tài khoản.");
+    const r = await run(() => adminApi(`/admin/customers/${c.id}/lock`, { method: "POST", body: { locked: !c.locked } }), c.locked ? "Đã mở khóa." : "Đã khóa tài khoản.");
     if (r) setData(r);
   };
   if (!d) return <Loading error={error} />;
@@ -580,7 +650,7 @@ function Customers() {
     <>
       <div className="rk-head">
         <h2>Khách hàng ({d.customers.length})</h2>
-        <input placeholder="Tìm tên, email, SĐT…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Tìm khách" />
+        <SearchBox label="Tìm khách" placeholder="Tìm tên, email, SĐT…" onSearch={setQ} />
         <button className="rk-btn primary" onClick={() => setEdit({ ...blankCustomer })}>+ Thêm khách hàng</button>
       </div>
       {note}
@@ -618,7 +688,7 @@ function Customers() {
             ))}
           </tbody>
         </table>
-        {!list.length && <p className="rk-muted">Không tìm thấy khách hàng phù hợp.</p>}
+        {!list.length && <p className={q ? "rk-error" : "rk-muted"} role={q ? "alert" : undefined}>Không tìm thấy khách hàng phù hợp.</p>}
       </div>
     </>
   );
@@ -639,7 +709,7 @@ function Purchases() {
     if (edit.items.some((l) => !l.id)) return run(() => Promise.reject(Error("Chọn bánh cho mọi dòng.")));
     const body = { ...edit, items: edit.items.map((l) => ({ id: Number(l.id), qty: Number(l.qty), cost: Number(l.cost) })) };
     if (!confirm(`Lưu phiếu nhập ${money(total)}? Tồn kho sẽ được cộng ngay và không sửa lại được.`)) return;
-    const r = await run(() => api("/admin/purchases", { method: "POST", body }), "Đã lưu phiếu nhập, tồn kho đã được cập nhật.");
+    const r = await run(() => adminApi("/admin/purchases", { method: "POST", body }), "Đã lưu phiếu nhập, tồn kho đã được cập nhật.");
     if (r) setData(r), setEdit(null);
   };
   const day = (p) => new Date(Date.parse(p.created) + 7 * 3600000).toISOString().slice(0, 10);
@@ -743,14 +813,24 @@ function Reviews({ me }) {
   const [d, reload, error] = useLoad("/admin/reviews");
   const [run, note] = useAction();
   const [drafts, setDrafts] = useState({}),
+    [editing, setEditing] = useState(null),
     [f, setF] = useState({ q: "", rating: "", state: "" });
   const isAdmin = me.role === "admin";
   const reply = async (r) => {
-    if (await run(() => api(`/admin/reviews/${r.id}/reply`, { method: "PUT", body: { reply: drafts[r.id] ?? r.reply ?? "" } }), "Đã lưu phản hồi.")) reload();
+    if (await run(() => adminApi(`/admin/reviews/${r.id}/replies`, { method: "POST", body: { content: drafts[r.id] || "" } }), "Đã gửi phản hồi.")) {
+      setDrafts({ ...drafts, [r.id]: "" });
+      reload();
+    }
+  };
+  const saveEdit = async () => {
+    if (await run(() => adminApi(`/admin/replies/${editing.id}`, { method: "PUT", body: { content: editing.content } }), "Đã sửa phản hồi.")) {
+      setEditing(null);
+      reload();
+    }
   };
   const remove = async (r) => {
     if (!confirm(`Xóa đánh giá của ${r.name} về ${r.product}?`)) return;
-    if (await run(() => api(`/admin/reviews/${r.id}`, { method: "DELETE" }), "Đã xóa đánh giá.")) reload();
+    if (await run(() => adminApi(`/admin/reviews/${r.id}`, { method: "DELETE" }), "Đã xóa đánh giá.")) reload();
   };
   if (!d) return <Loading error={error} />;
   const all = d.reviews;
@@ -758,7 +838,7 @@ function Reviews({ me }) {
     (r) =>
       has(f.q, r.name, r.product, r.content) &&
       (!f.rating || r.rating === Number(f.rating)) &&
-      (!f.state || (f.state === "replied") === !!r.reply),
+      (!f.state || (f.state === "replied") === r.replies.length > 0),
   );
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const byProduct = Object.values(
@@ -788,7 +868,7 @@ function Reviews({ me }) {
         <div className="rk-grid">
           <section className="rk-card">
             <h3>Thống kê đánh giá</h3>
-            <p><b>{(all.reduce((n, r) => n + r.rating, 0) / all.length).toFixed(1)} ★</b> trung bình · {all.filter((r) => r.reply).length}/{all.length} đã phản hồi</p>
+            <p><b>{(all.reduce((n, r) => n + r.rating, 0) / all.length).toFixed(1)} ★</b> trung bình · {all.filter((r) => r.replies.length).length}/{all.length} đã phản hồi</p>
             {[5, 4, 3, 2, 1].map((n) => {
               const c = all.filter((r) => r.rating === n).length;
               return (
@@ -814,9 +894,30 @@ function Reviews({ me }) {
         <section key={r.id} className="rk-card rk-review">
           <p><b>{r.name}</b> · {r.product} · <span aria-label={r.rating + " sao"}>{"★".repeat(r.rating)}{"☆".repeat(5 - r.rating)}</span> · <span className="rk-muted">{date(r.created)}</span></p>
           <p>{r.content || <span className="rk-muted">(Khách chỉ chấm sao, không viết nhận xét)</span>}</p>
-          <textarea aria-label="Phản hồi" placeholder="Phản hồi của tiệm…" value={drafts[r.id] ?? r.reply ?? ""} onChange={(e) => setDrafts({ ...drafts, [r.id]: e.target.value })} />
+          {r.replies.map((x) => (
+            <blockquote key={x.id} className="rk-reply">
+              {editing?.id === x.id ? (
+                <>
+                  <textarea aria-label="Sửa phản hồi" value={editing.content} onChange={(e) => setEditing({ ...editing, content: e.target.value })} />
+                  <div className="rk-actions">
+                    <button className="rk-btn small primary" onClick={saveEdit}>Lưu</button>
+                    <button className="rk-btn small" onClick={() => setEditing(null)}>Hủy</button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p>{x.content}</p>
+                  <small className="rk-muted">
+                    {x.staff || "Nhân viên đã nghỉ"} · {date(x.created)}{x.updated && ` · đã sửa ${date(x.updated)}`}
+                  </small>{" "}
+                  <button className="rk-link" onClick={() => setEditing({ id: x.id, content: x.content })}>Sửa</button>
+                </>
+              )}
+            </blockquote>
+          ))}
+          <textarea aria-label="Phản hồi mới" placeholder="Viết phản hồi của tiệm…" value={drafts[r.id] || ""} onChange={(e) => setDrafts({ ...drafts, [r.id]: e.target.value })} />
           <div className="rk-actions">
-            <button className="rk-btn small" onClick={() => reply(r)}>Lưu phản hồi</button>
+            <button className="rk-btn small" onClick={() => reply(r)}>Gửi phản hồi</button>
             {isAdmin && <button className="rk-btn small danger" onClick={() => remove(r)}>Xóa đánh giá</button>}
           </div>
         </section>
@@ -834,12 +935,12 @@ function Staff({ me, labels }) {
     [q, setQ] = useState("");
   const save = async (e) => {
     e.preventDefault();
-    const r = await run(() => api("/admin/staff" + (edit.id ? "/" + edit.id : ""), { method: edit.id ? "PUT" : "POST", body: edit }), edit.id ? "Đã lưu thông tin nhân viên." : "Đã thêm nhân viên.");
+    const r = await run(() => adminApi("/admin/staff" + (edit.id ? "/" + edit.id : ""), { method: edit.id ? "PUT" : "POST", body: edit }), edit.id ? "Đã lưu thông tin nhân viên." : "Đã thêm nhân viên.");
     if (r) setData(r), setEdit(null);
   };
   const remove = async (s) => {
     if (!confirm(`Xóa nhân viên ${s.name} (${s.email})?`)) return;
-    const r = await run(() => api("/admin/staff/" + s.id, { method: "DELETE" }), `Đã xóa ${s.name}.`);
+    const r = await run(() => adminApi("/admin/staff/" + s.id, { method: "DELETE" }), `Đã xóa ${s.name}.`);
     if (r) setData(r);
   };
   if (!d) return <Loading error={error} />;
@@ -850,7 +951,7 @@ function Staff({ me, labels }) {
     <>
       <div className="rk-head">
         <h2>Nhân viên ({d.staff.length})</h2>
-        <input placeholder="Tìm tên, email, SĐT…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Tìm nhân viên" />
+        <SearchBox label="Tìm nhân viên" placeholder="Tìm tên, email, SĐT…" onSearch={setQ} />
         <button className="rk-btn primary" onClick={() => setEdit({ ...blankStaff })}>+ Thêm nhân viên</button>
       </div>
       {note}
@@ -901,7 +1002,7 @@ function Staff({ me, labels }) {
             ))}
           </tbody>
         </table>
-        {!list.length && <p className="rk-muted">Không tìm thấy nhân viên phù hợp.</p>}
+        {!list.length && <p className={q ? "rk-error" : "rk-muted"} role={q ? "alert" : undefined}>Không tìm thấy nhân viên phù hợp.</p>}
       </div>
     </>
   );
@@ -919,12 +1020,12 @@ function Settings() {
   const body = (extra) => ({ ...s, ...extra, shippingFee: Number(s.shippingFee), freeShippingFrom: Number(s.freeShippingFrom) });
   const save = async (e) => {
     e.preventDefault();
-    const r = await run(() => api("/admin/settings", { method: "PUT", body: body() }), "Đã lưu cài đặt. Trang khách hàng được cập nhật ngay.");
+    const r = await run(() => adminApi("/admin/settings", { method: "PUT", body: body() }), "Đã lưu cài đặt. Trang khách hàng được cập nhật ngay.");
     if (r) setS(r.settings);
   };
   const toggleOpen = async () => {
     if (!confirm(s.open ? "Tạm đóng cửa hàng? Khách sẽ không thể thêm giỏ hàng và đặt bánh." : "Mở cửa hàng trở lại?")) return;
-    const r = await run(() => api("/admin/settings", { method: "PUT", body: body({ open: !s.open }) }), s.open ? "Cửa hàng đã tạm đóng." : "Cửa hàng đã mở lại.");
+    const r = await run(() => adminApi("/admin/settings", { method: "PUT", body: body({ open: !s.open }) }), s.open ? "Cửa hàng đã tạm đóng." : "Cửa hàng đã mở lại.");
     if (r) setS(r.settings);
   };
   return (
@@ -970,12 +1071,12 @@ function Account({ me, setMe, onLoggedOut }) {
     [pw, setPw] = useState({ current: "", password: "", confirm: "" });
   const saveInfo = async (e) => {
     e.preventDefault();
-    const r = await run(() => api("/admin/me", { method: "PATCH", body: info }), "Đã lưu thông tin.");
+    const r = await run(() => adminApi("/admin/me", { method: "PATCH", body: info }), "Đã lưu thông tin.");
     if (r) setMe((m) => ({ ...m, user: r.user }));
   };
   const savePw = async (e) => {
     e.preventDefault();
-    if (await run(() => api("/admin/me/password", { method: "POST", body: pw }))) {
+    if (await run(() => adminApi("/admin/me/password", { method: "POST", body: pw }))) {
       alert("Đã đổi mật khẩu. Vui lòng đăng nhập lại.");
       onLoggedOut();
     }
@@ -1037,8 +1138,14 @@ const tabs = {
 function Admin() {
   // Always start logged out: a reload or revisit must show the login form again.
   const [me, setMe] = useState({ user: null }),
-    [tab, setTab] = useState(null);
-  const check = useCallback(() => api("/admin/me").then(setMe).catch(() => setMe({ user: null })), []);
+    [tab, setTab] = useState(null),
+    [notice, setNotice] = useState("");
+  useEffect(() => {
+    const expired = () => (setNotice("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."), setMe({ user: null }));
+    addEventListener("rk-expired", expired);
+    return () => removeEventListener("rk-expired", expired);
+  }, []);
+  const check = useCallback(() => adminApi("/admin/me").then(setMe).catch(() => setMe({ user: null })), []);
   // Leaving the page (F5, closing the tab, navigating away) ends the server session too.
   useEffect(() => {
     if (!me.user) return;
@@ -1046,7 +1153,7 @@ function Admin() {
     addEventListener("pagehide", end);
     return () => removeEventListener("pagehide", end);
   }, [me.user]);
-  if (!me.user) return <Login onDone={check} />;
+  if (!me.user) return <Login key={notice} notice={notice} onDone={() => (setNotice(""), check())} />;
   const u = me.user;
   const allowed = Object.keys(tabs).filter((k) => {
     const need = tabs[k][2];
@@ -1054,7 +1161,7 @@ function Admin() {
   });
   const current = allowed.includes(tab) ? tab : allowed[0];
   const loggedOut = () => setMe({ user: null });
-  const logout = () => confirm("Đăng xuất khỏi trang quản trị?") && api("/admin/logout", { method: "POST" }).finally(loggedOut);
+  const logout = () => confirm("Đăng xuất khỏi trang quản trị?") && adminApi("/admin/logout", { method: "POST" }).finally(loggedOut);
   const [label, Page] = tabs[current];
   const home = current === allowed[0];
   return (
