@@ -15,18 +15,6 @@ const norm = (s) =>
     .replace(/đ/g, "d")
     .toLowerCase();
 const has = (q, ...fields) => !q.trim() || norm(fields.join(" ")).includes(norm(q.trim()));
-const next = {
-  pending: ["processing", "cancelled"],
-  processing: ["shipping", "cancelled"],
-  shipping: ["delivered"],
-  payment_review: ["processing", "cancelled"],
-};
-const actionLabel = {
-  processing: "Xác nhận đơn",
-  shipping: "Bắt đầu giao",
-  delivered: "Đã giao xong",
-  cancelled: "Hủy đơn",
-};
 const images = { "hero.jpg": "Bánh kem", "berry.jpg": "Red velvet", "cake.jpg": "Bánh nhỏ", "toast.jpg": "Croissant", "memory.jpg": "Bánh trà", "doughnuts.jpg": "Donut" };
 
 // UC16 4.1: if the session expired mid-work, go back to the login form.
@@ -313,7 +301,7 @@ function Reports() {
       </div>
       {!s || s.from !== q.from || s.to !== q.to || s.group !== q.group ? <Loading error={error} /> : (
         <>
-          {!s.orders && !s.cancelled && !s.delivered && <p className="rk-ok" role="status">Không có đơn hàng nào trong khoảng thời gian này.</p>}
+          {!s.orders && !s.cancelled && !s.delivered && <p className="rk-ok" role="status">Không có dữ liệu nào để thống kê.</p>}
           <Kpis s={s} />
           <section className="rk-card"><h3>Biểu đồ doanh thu</h3><Bars series={s.series} /></section>
           <div className="rk-grid">
@@ -341,9 +329,9 @@ function Orders() {
   const [run, note] = useAction();
   const [f, setF] = useState({ status: "", q: "", from: "", to: "" }),
     [open, setOpen] = useState(null);
-  async function move(id, status) {
+  async function move(id, status, ok = "Cập nhật thành công.") {
     if (status === "cancelled" && !confirm(`Hủy đơn ${id}? Tồn kho sẽ được hoàn lại.`)) return;
-    if (await run(() => adminApi(`/admin/orders/${id}/status`, { method: "POST", body: { status } }), status === "processing" ? "Xác nhận đơn hàng thành công." : `Đã cập nhật đơn ${id}: ${statuses[status]}.`)) reload();
+    if (await run(() => adminApi(`/admin/orders/${id}/status`, { method: "POST", body: { status } }), ok)) reload();
   }
   if (!d) return <Loading error={error} />;
   const day = (o) => new Date(Date.parse(o.created) + 7 * 3600000).toISOString().slice(0, 10);
@@ -384,9 +372,18 @@ function Orders() {
                   <td><span className={"rk-tag " + o.status}>{statuses[o.status]}</span></td>
                   <td>{o.staffName || "—"}</td>
                   <td className="rk-actions">
-                    {(next[o.status] || []).map((s) => (
-                      <button key={s} className={"rk-btn small" + (s === "cancelled" ? " danger" : "")} onClick={() => move(o.id, s)}>{actionLabel[s]}</button>
-                    ))}
+                    {["pending", "payment_review"].includes(o.status) && (
+                      <button className="rk-btn small primary" onClick={() => move(o.id, "processing", "Xác nhận đơn hàng thành công.")}>Xác nhận đơn</button>
+                    )}
+                    {!["cancelled", "delivered"].includes(o.status) && (
+                      <>
+                        <select value="" aria-label={`Cập nhật trạng thái đơn ${o.id}`} onChange={(e) => e.target.value && move(o.id, e.target.value)}>
+                          <option value="">Cập nhật trạng thái…</option>
+                          {["pending", "processing", "shipping", "delivered"].filter((k) => k !== o.status).map((k) => <option key={k} value={k}>{statuses[k]}</option>)}
+                        </select>
+                        <button className="rk-btn small danger" onClick={() => move(o.id, "cancelled", "Hủy đơn hàng thành công.")}>Hủy đơn</button>
+                      </>
+                    )}
                   </td>
                 </tr>
                 {open === o.id && <tr className="rk-detail"><td colSpan={8}><OrderDetail o={o} /></td></tr>}
@@ -394,7 +391,7 @@ function Orders() {
             ))}
           </tbody>
         </table>
-        {!list.length && <p className={f.q ? "rk-error" : "rk-muted"} role={f.q ? "alert" : undefined}>Không tìm thấy đơn hàng phù hợp.</p>}
+        {!list.length && <p className={f.q ? "rk-error" : "rk-muted"} role={f.q ? "alert" : undefined}>{d.orders.length ? "Không tìm thấy đơn hàng." : "Chưa có đơn hàng."}</p>}
       </div>
     </>
   );
@@ -433,7 +430,8 @@ function Products() {
     if (r) setData(r), setEdit(null);
   };
   const toggle = async (p) => {
-    const r = await run(() => adminApi("/admin/products/" + p.id, { method: "PUT", body: { ...p, active: !p.active } }), p.active ? `Đã ẩn ${p.name}.` : `Đã mở bán lại ${p.name}.`);
+    if (p.active && !confirm(`Ẩn "${p.name}" khỏi cửa hàng?`)) return;
+    const r = await run(() => adminApi("/admin/products/" + p.id, { method: "PUT", body: { ...p, active: !p.active } }), p.active ? "Ẩn sản phẩm thành công." : `Đã mở bán lại ${p.name}.`);
     if (r) setData(r);
   };
   const remove = async (p) => {
@@ -446,7 +444,7 @@ function Products() {
   const list = d.products.filter(
     (p) =>
       (p.active || showHidden || f.status === "Ngừng kinh doanh") &&
-      has(f.q, p.name, p.note, p.type) &&
+      has(f.q, String(p.id), p.name, p.note, p.type) &&
       (!f.type || p.type === f.type) &&
       (!f.min || p.price >= Number(f.min)) &&
       (!f.max || p.price <= Number(f.max)) &&
@@ -532,7 +530,7 @@ function Products() {
             ))}
           </tbody>
         </table>
-        {!list.length && <p className={f.q ? "rk-error" : "rk-muted"} role={f.q ? "alert" : undefined}>Không tìm thấy sản phẩm phù hợp.</p>}
+        {!list.length && <p className={f.q ? "rk-error" : "rk-muted"} role={f.q ? "alert" : undefined}>Không tìm thấy sản phẩm.</p>}
       </div>
     </>
   );
@@ -644,7 +642,7 @@ function Customers() {
     if (r) setData(r);
   };
   if (!d) return <Loading error={error} />;
-  const list = d.customers.filter((c) => has(q, c.name, c.email, c.phone));
+  const list = d.customers.filter((c) => has(q, c.id, c.name, c.email, c.phone));
   const b = edit && binder(edit, setEdit);
   return (
     <>
@@ -688,7 +686,7 @@ function Customers() {
             ))}
           </tbody>
         </table>
-        {!list.length && <p className={q ? "rk-error" : "rk-muted"} role={q ? "alert" : undefined}>Không tìm thấy khách hàng phù hợp.</p>}
+        {!list.length && <p className={q ? "rk-error" : "rk-muted"} role={q ? "alert" : undefined}>{d.customers.length ? "Không tìm thấy khách hàng." : "Chưa có khách hàng."}</p>}
       </div>
     </>
   );
@@ -889,7 +887,7 @@ function Reviews({ me }) {
         </div>
       )}
       {note}
-      {!list.length && <p className="rk-muted">Không có đánh giá phù hợp.</p>}
+      {!list.length && <p className="rk-muted">{all.length ? "Không có đánh giá phù hợp." : "Chưa có đánh giá nào."}</p>}
       {list.map((r) => (
         <section key={r.id} className="rk-card rk-review">
           <p><b>{r.name}</b> · {r.product} · <span aria-label={r.rating + " sao"}>{"★".repeat(r.rating)}{"☆".repeat(5 - r.rating)}</span> · <span className="rk-muted">{date(r.created)}</span></p>
@@ -945,7 +943,7 @@ function Staff({ me, labels }) {
   };
   if (!d) return <Loading error={error} />;
   const b = edit && binder(edit, setEdit);
-  const list = d.staff.filter((s) => has(q, s.name, s.email, s.phone));
+  const list = d.staff.filter((s) => has(q, s.id, s.name, s.email, s.phone, s.role === "admin" ? "Quản trị viên" : "Nhân viên"));
   const togglePerm = (p, on) => setEdit({ ...edit, perms: on ? [...edit.perms, p] : edit.perms.filter((x) => x !== p) });
   return (
     <>
@@ -1002,7 +1000,7 @@ function Staff({ me, labels }) {
             ))}
           </tbody>
         </table>
-        {!list.length && <p className={q ? "rk-error" : "rk-muted"} role={q ? "alert" : undefined}>Không tìm thấy nhân viên phù hợp.</p>}
+        {!list.length && <p className={q ? "rk-error" : "rk-muted"} role={q ? "alert" : undefined}>Không tìm thấy nhân viên.</p>}
       </div>
     </>
   );
@@ -1025,7 +1023,7 @@ function Settings() {
   };
   const toggleOpen = async () => {
     if (!confirm(s.open ? "Tạm đóng cửa hàng? Khách sẽ không thể thêm giỏ hàng và đặt bánh." : "Mở cửa hàng trở lại?")) return;
-    const r = await run(() => adminApi("/admin/settings", { method: "PUT", body: body({ open: !s.open }) }), s.open ? "Cửa hàng đã tạm đóng." : "Cửa hàng đã mở lại.");
+    const r = await run(() => adminApi("/admin/settings", { method: "PUT", body: body({ open: !s.open }) }), s.open ? "Cửa hàng tạm ngừng nhận đơn mới." : "Cửa hàng nhận đơn đặt hàng trở lại.");
     if (r) setS(r.settings);
   };
   return (
@@ -1059,7 +1057,7 @@ function Settings() {
       <section className="rk-card">
         <h3>Sao lưu dữ liệu</h3>
         <p className="rk-muted">Tải về file .sql chứa sản phẩm, danh mục, khách hàng, đơn hàng, đánh giá, nhân viên và cài đặt. File có mật khẩu đã mã hóa của các tài khoản — hãy cất giữ cẩn thận.</p>
-        <a className="rk-btn" href="/api/admin/backup" download onClick={(e) => !confirm("Tải bản sao lưu dữ liệu cửa hàng?") && e.preventDefault()}>Tải bản sao lưu (.sql)</a>
+        <a className="rk-btn" href="/api/admin/backup" download onClick={(e) => (confirm("Sao lưu dữ liệu cửa hàng ra tệp .sql?") ? setTimeout(() => run(async () => {}, "Sao lưu thành công. Tệp .sql đang được tải về."), 300) : e.preventDefault())}>Tải bản sao lưu (.sql)</a>
       </section>
     </>
   );
@@ -1139,7 +1137,10 @@ function Admin() {
   // Always start logged out: a reload or revisit must show the login form again.
   const [me, setMe] = useState({ user: null }),
     [tab, setTab] = useState(null),
-    [notice, setNotice] = useState("");
+    [notice, setNotice] = useState(""),
+    [flash, setFlash] = useState("");
+  // Hình 3.1.19: confirm a successful login on the dashboard; cleared once the user moves on.
+  useEffect(() => setFlash(""), [tab]);
   useEffect(() => {
     const expired = () => (setNotice("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."), setMe({ user: null }));
     addEventListener("rk-expired", expired);
@@ -1153,7 +1154,7 @@ function Admin() {
     addEventListener("pagehide", end);
     return () => removeEventListener("pagehide", end);
   }, [me.user]);
-  if (!me.user) return <Login key={notice} notice={notice} onDone={() => (setNotice(""), check())} />;
+  if (!me.user) return <Login key={notice} notice={notice} onDone={() => (setNotice(""), setFlash("Đăng nhập thành công."), check())} />;
   const u = me.user;
   const allowed = Object.keys(tabs).filter((k) => {
     const need = tabs[k][2];
@@ -1230,6 +1231,7 @@ function Admin() {
           </span>
         </section>
         <div className="rk-page-content">
+          {flash && <p className="rk-ok" role="status">{flash}</p>}
           <Guard key={current}>
             <Page me={u} labels={me.perms} setMe={setMe} onLoggedOut={loggedOut} />
           </Guard>

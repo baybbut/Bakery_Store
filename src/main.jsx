@@ -347,7 +347,7 @@ if (authType) {
             )}
             {c.ready && !c.error && !visible.length && (
               <div className="empty">
-                <p>Không tìm thấy bánh phù hợp.</p>
+                <p>Không tìm thấy sản phẩm.</p>
                 <button
                   className="text-link"
                   onClick={() => {
