@@ -92,7 +92,6 @@ function App() {
     "/dang-nhap": "login",
     "/dang-ky": "register",
     "/quen-mat-khau": "forgot",
-    "/dat-lai-mat-khau": "reset",
 };
 
 const pathname = window.location.pathname.replace(/\/$/, "");
@@ -328,7 +327,7 @@ if (authType) {
             </div>
             {c.error && (
               <div className="form-error" role="alert">
-                {c.error}{" "}
+                Hệ thống không hiển thị được sản phẩm. {c.error}{" "}
                 <button
                   onClick={() =>
                     Promise.all([c.loadProducts(), c.sync()])

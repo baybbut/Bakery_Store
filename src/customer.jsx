@@ -67,8 +67,6 @@ export function useCustomer() {
       .catch((e) => setError(e.message))
       .finally(() => setReady(true));
     const params = new URLSearchParams(location.search);
-    if (params.has("reset"))
-      setView({ type: "reset", token: params.get("reset") });
     if (params.has("payment")) {
       setView({ type: "orders" });
       notify(
@@ -263,7 +261,7 @@ function Form({
 }
 export const statuses = {
   pending: "Chờ xác nhận",
-  processing: "Đang chuẩn bị",
+  processing: "Đang xử lý",
   shipping: "Đang giao",
   delivered: "Đã giao",
   cancelled: "Đã hủy",
@@ -274,8 +272,7 @@ const date = (s) =>
  export function Auth({ c }) {
   const type = c.view.type,
     isRegister = type === "register",
-    isForgot = type === "forgot",
-    isReset = type === "reset";
+    isForgot = type === "forgot";
   const [message, setMessage] = useState("");
   return (
     <>
@@ -285,9 +282,7 @@ const date = (s) =>
           ? "TẠO TÀI KHOẢN"
           : isForgot
             ? "QUÊN MẬT KHẨU"
-            : isReset
-              ? "ĐẶT LẠI MẬT KHẨU"
-              : "MỪNG BẠN TRỞ LẠI"}
+            : "MỪNG BẠN TRỞ LẠI"}
       </h2>
       {message ? (
         <div className="success-message" role="status">
@@ -308,18 +303,6 @@ const date = (s) =>
                 body: data,
               });
               setMessage(r.message);
-              return;
-            }
-            if (isReset) {
-              await api("/auth/reset", {
-                method: "POST",
-                body: { ...data, token: c.view.token },
-              });
-              await c.sync();
-              history.replaceState(null, "", location.pathname);
-              setMessage(
-                "Đã đổi mật khẩu. Bạn có thể đăng nhập bằng mật khẩu mới.",
-              );
               return;
             }
             const r = await api(
@@ -357,7 +340,7 @@ const date = (s) =>
               />
             </>
           )}
-          {!isReset && (
+          {(
             <Field
               label="Email"
               name="email"
@@ -373,14 +356,14 @@ const date = (s) =>
               name="password"
               type="password"
               required
-              minLength={isRegister || isReset ? 8 : 1}
+              minLength={isRegister ? 8 : 1}
               maxLength={128}
               autoComplete={
-                isRegister || isReset ? "new-password" : "current-password"
+                isRegister ? "new-password" : "current-password"
               }
             />
           )}
-          {(isRegister || isReset) && (
+          {isRegister && (
             <>
               <Field
                 label="Nhập lại mật khẩu"
@@ -396,7 +379,7 @@ const date = (s) =>
           )}
         </Form>
       )}
-      {!isReset && (
+      {(
         <div className="auth-links">
           <button
             onClick={() =>
@@ -738,6 +721,8 @@ export function Profile({ c, embedded = false }) {
         className="text-link"
         disabled={c.busy}
         onClick={() =>
+          // UC16.1: ask before ending the session.
+          confirm("Bạn có chắc muốn đăng xuất?") &&
           c.run(async () => {
             await api("/auth/logout", { method: "POST" });
             await c.sync();
@@ -805,7 +790,7 @@ export function Orders({ c, Photo }) {
       {loading && !orders.length ? (
         <p className="hint">Đang tải đơn bánh…</p>
       ) : !orders.length && !error ? (
-        <Empty text="Bạn chưa có đơn hàng nào." c={c} />
+        <Empty text="Bạn không có đơn hàng nào." c={c} />
       ) : (
         <div className="orders-list">
           {orders
@@ -1033,7 +1018,9 @@ function Product({ c, Photo }) {
             </div>
             <small>{date(r.created)}</small>
             {r.content && <p>{r.content}</p>}
-            {r.reply && <blockquote>Rookie phản hồi: {r.reply}</blockquote>}
+            {r.replies.map((x, i) => (
+              <blockquote key={i}>Rookie phản hồi: {x.content}</blockquote>
+            ))}
           </article>
         ))}
         {reviews?.canReview ? (
@@ -1151,7 +1138,7 @@ export function CustomerUI({ c, Photo }) {
       </div>
     ) : null;
   const type = c.view.type;
-  const isAuth = ["login", "register", "forgot", "reset"].includes(type);
+  const isAuth = ["login", "register", "forgot"].includes(type);
   const needsUser = [
     "cart",
     "checkout",
@@ -1219,7 +1206,7 @@ export function CustomerUI({ c, Photo }) {
                 Đăng nhập
               </button>
             </>
-          ) : ["login", "register", "forgot", "reset"].includes(type) ? (
+          ) : ["login", "register", "forgot"].includes(type) ? (
             <Auth key={type} c={c} />
           ) : type === "cart" ? (
             <Cart c={c} Photo={Photo} />

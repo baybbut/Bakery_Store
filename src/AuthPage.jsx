@@ -6,18 +6,12 @@ const paths = {
   login: "/dang-nhap",
   register: "/dang-ky",
   forgot: "/quen-mat-khau",
-  reset: "/dat-lai-mat-khau",
 };
 
 export default function AuthPage({ c, type }) {
-  const params = new URLSearchParams(window.location.search);
-
   const authCustomer = {
     ...c,
-    view: {
-      type,
-      token: params.get("token") || params.get("reset"),
-    },
+    view: { type },
     setView(next) {
       // Sau khi đăng nhập/đăng ký thành công
       if (!next) {

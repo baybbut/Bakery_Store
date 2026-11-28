@@ -254,61 +254,30 @@ test("customer lifecycle: accounts, server cart, checkout, ownership, cancellati
     ),
   );
 });
-test("password recovery tokens are private, expire, are single-use and revoke sessions", async (t) => {
+test("UC9.3 / 1.1.1 forgot password resets to an initial password sent only by email", async (t) => {
   const { client, mail, db } = await fixture(t),
-    a = client();
+    a = client(),
+    admin = client();
   await a("/auth/register", "POST", account);
-  const forgot = await a("/auth/forgot", "POST", { email: account.email }),
-    unknown = await a("/auth/forgot", "POST", { email: "missing@example.com" });
-  assert.deepEqual(forgot, unknown);
+  // Unknown account: the report asks for an error.
+  assert.equal((await a("/auth/forgot", "POST", { email: "missing@example.com" })).status, 404);
+  assert.equal((await a("/auth/forgot", "POST", { email: "not-an-email" })).status, 400);
+  const r = await a("/auth/forgot", "POST", { email: account.email });
+  assert.equal(r.status, 200);
   assert.equal(mail.length, 1);
-  assert.ok(!JSON.stringify(forgot).includes("token"));
-  const token = mail[0].text.match(/reset=([a-f0-9]+)/)[1];
-  assert.notEqual(db.prepare("SELECT token FROM resets").get().token, token);
-  assert.equal(
-    (
-      await a("/auth/reset", "POST", {
-        token: "wrong",
-        password: "Changed123",
-        confirm: "Changed123",
-      })
-    ).status,
-    400,
-  );
-  assert.equal(
-    (
-      await a("/auth/reset", "POST", {
-        token,
-        password: "Changed123",
-        confirm: "Changed123",
-      })
-    ).status,
-    200,
-  );
+  const initial = mail[0].text.match(/khởi tạo lại: (\S+)/)[1];
+  // The new password goes to the owner's mailbox only, never into the response.
+  assert.ok(!JSON.stringify(r).includes(initial));
   assert.equal((await a("/auth/me")).user, null);
-  assert.equal(
-    (
-      await a("/auth/reset", "POST", {
-        token,
-        password: "Changed456",
-        confirm: "Changed456",
-      })
-    ).status,
-    400,
-  );
-  await a("/auth/forgot", "POST", { email: account.email });
-  const token2 = mail[1].text.match(/reset=([a-f0-9]+)/)[1];
-  db.prepare("UPDATE resets SET expires=0").run();
-  assert.equal(
-    (
-      await a("/auth/reset", "POST", {
-        token: token2,
-        password: "Changed789",
-        confirm: "Changed789",
-      })
-    ).status,
-    400,
-  );
+  assert.equal((await a("/auth/login", "POST", { email: account.email, password: account.password })).status, 401);
+  assert.equal((await a("/auth/login", "POST", { email: account.email, password: initial })).status, 200);
+  // Same flow for staff on the admin login page.
+  createStaff(db, encode, { name: "Chủ tiệm", email: "boss@example.com", role: "admin", password: "1234" });
+  assert.equal((await admin("/admin/forgot", "POST", { email: "nobody@example.com" })).status, 404);
+  await admin("/admin/forgot", "POST", { email: "boss@example.com" });
+  const staffInitial = mail[1].text.match(/khởi tạo lại: (\S+)/)[1];
+  assert.equal((await admin("/admin/login", "POST", { email: "boss@example.com", password: "1234" })).status, 401);
+  assert.equal((await admin("/admin/login", "POST", { email: "boss@example.com", password: staffInitial })).status, 200);
 });
 test("stock is transactional, checkout cannot oversell and failed checkout leaves cart intact", async (t) => {
   const { client, db } = await fixture(t),
@@ -608,7 +577,9 @@ test("old databases with JSON columns migrate to relational tables without losin
     INSERT INTO products VALUES(9,'{"id":9,"name":"Su kem","type":"Bánh su","price":20000}',3,0);
     INSERT INTO cart VALUES('u1',1,2);
     INSERT INTO orders VALUES('RK-1','u1','2026-01-01T00:00:00Z','delivered','cod','paid','{}','[{"id":1,"name":"Dâu","type":"Bánh kem","img":"berry.jpg","price":185000,"qty":2},{"id":5,"name":"Đã xóa","price":1000,"qty":1}]',371000,0,371000,'k1');
-    INSERT INTO purchases VALUES('PN-1','2026-01-02T00:00:00Z','Chủ','Lò A','','[{"id":9,"name":"Su kem","qty":4,"cost":10000}]',40000);`);
+    INSERT INTO purchases VALUES('PN-1','2026-01-02T00:00:00Z','Chủ','Lò A','','[{"id":9,"name":"Su kem","qty":4,"cost":10000}]',40000);
+    CREATE TABLE reviews(id TEXT PRIMARY KEY,user_id TEXT REFERENCES users(id),product_id INTEGER REFERENCES products(id),rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),content TEXT NOT NULL,created TEXT NOT NULL,reply TEXT,UNIQUE(user_id,product_id));
+    INSERT INTO reviews VALUES('rv1','u1',1,5,'Ngon','2026-01-03T00:00:00Z','Cảm ơn bạn');`);
   old.close();
   const db = openDatabase(path);
   t.after(() => {
@@ -624,7 +595,59 @@ test("old databases with JSON columns migrate to relational tables without losin
   const items = itemsOf(db, "RK-1");
   assert.deepEqual(items.map((i) => [i.id, i.name, i.qty]), [[1, "Dâu", 2], [null, "Đã xóa", 1]]);
   assert.equal(db.prepare("SELECT name,qty FROM purchase_items").get().qty, 4);
+  // Old single reply text becomes a PhanHoi row; old orders get their ThanhToan record.
+  assert.ok(!cols("reviews").includes("reply"));
+  assert.equal(db.prepare("SELECT content FROM review_replies WHERE review_id='rv1'").get().content, "Cảm ơn bạn");
+  assert.deepEqual({ ...db.prepare("SELECT method,amount,status FROM payments WHERE order_id='RK-1'").get() }, { method: "cod", amount: 371000, status: "paid" });
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   // Foreign keys now protect categories that still have products.
   assert.throws(() => db.prepare("DELETE FROM categories WHERE name='Bánh kem'").run());
+});
+test("UC4.3 staff in charge, ThanhToan records, UC15 PhanHoi, UC5.1.4 category detail, no hard delete", async (t) => {
+  const { db, client } = await fixture(t),
+    shop = client(),
+    admin = client(),
+    clerk = client();
+  createStaff(db, encode, { name: "Chủ tiệm", email: "boss@example.com", role: "admin", password: "1234" });
+  createStaff(db, encode, { name: "Bé Na", email: "na@example.com", perms: ["orders", "reviews"], password: "Staff12345" });
+  await admin("/admin/login", "POST", { email: "boss@example.com", password: "1234" });
+  await clerk("/admin/login", "POST", { email: "na@example.com", password: "Staff12345" });
+  await shop("/auth/register", "POST", account);
+  await shop("/cart/1", "PUT", { qty: 1 });
+  const { order } = await shop("/checkout", "POST", { key: "uc-order-1", payment: "cod", shipping });
+  assert.equal(order.staff_id, undefined);
+  // ThanhToan: a COD order starts with one pending payment for the full amount.
+  assert.deepEqual(order.payments.map((p) => [p.method, p.amount, p.status]), [["cod", order.total, "pending"]]);
+  assert.equal((await admin("/admin/orders")).orders[0].staffName, null);
+  // The staff member who confirms the order is in charge; later steps by others keep it.
+  await clerk(`/admin/orders/${order.id}/status`, "POST", { status: "processing" });
+  await admin(`/admin/orders/${order.id}/status`, "POST", { status: "shipping" });
+  const done = (await admin(`/admin/orders/${order.id}/status`, "POST", { status: "delivered" })).order;
+  assert.equal(done.payments[0].status, "paid");
+  assert.equal((await admin("/admin/orders")).orders[0].staffName, "Bé Na");
+  // Cancelling an unpaid order voids its payment record.
+  await shop("/cart/2", "PUT", { qty: 1 });
+  const { order: other } = await shop("/checkout", "POST", { key: "uc-order-2", payment: "cod", shipping });
+  assert.equal((await shop(`/orders/${other.id}/cancel`, "POST")).order.payments[0].status, "cancelled");
+  // UC15: several replies per review, each with its staff author, editable.
+  await shop("/products/1/reviews", "POST", { rating: 4, content: "Ngon" });
+  const rid = (await clerk("/admin/reviews")).reviews[0].id;
+  assert.equal((await clerk(`/admin/reviews/${rid}/replies`, "POST", { content: "" })).status, 400);
+  await clerk(`/admin/reviews/${rid}/replies`, "POST", { content: "Cảm ơn bạn!" });
+  await admin(`/admin/reviews/${rid}/replies`, "POST", { content: "Hẹn gặp lại ♡" });
+  let replies = (await admin("/admin/reviews")).reviews[0].replies;
+  assert.deepEqual(replies.map((x) => [x.staff, x.content]), [["Bé Na", "Cảm ơn bạn!"], ["Chủ tiệm", "Hẹn gặp lại ♡"]]);
+  await clerk(`/admin/replies/${replies[0].id}`, "PUT", { content: "Cảm ơn bạn nhiều!" });
+  replies = (await admin("/admin/reviews")).reviews[0].replies;
+  assert.equal(replies[0].content, "Cảm ơn bạn nhiều!");
+  assert.ok(replies[0].updated);
+  assert.deepEqual((await shop("/products/1/reviews")).reviews[0].replies.map((x) => x.content), ["Cảm ơn bạn nhiều!", "Hẹn gặp lại ♡"]);
+  // 1.5.2.5: no hard delete once there is history — deactivate / hide instead.
+  const na = (await admin("/admin/staff")).staff.find((s) => s.email === "na@example.com");
+  assert.equal((await admin(`/admin/staff/${na.id}`, "DELETE")).status, 409);
+  assert.equal((await admin("/admin/products/1", "DELETE")).status, 409);
+  assert.equal((await admin("/admin/orders")).orders.find((o) => o.id === order.id).staffName, "Bé Na");
+  // UC5.1.4: category detail lists its products.
+  const kem = (await admin("/admin/categories")).categories.find((c) => c.name === "Bánh kem");
+  assert.deepEqual(kem.items.map((p) => p.id), [1, 2]);
 });

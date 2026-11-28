@@ -67,7 +67,9 @@ export function openDatabase(
  CREATE TABLE IF NOT EXISTS staff_sessions(token TEXT PRIMARY KEY,staff_id TEXT REFERENCES staff(id) ON DELETE CASCADE,expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS purchases(id TEXT PRIMARY KEY,created TEXT NOT NULL,staff TEXT NOT NULL,supplier TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',total INTEGER NOT NULL CHECK(total>=0));
- CREATE TABLE IF NOT EXISTS purchase_items(purchase_id TEXT NOT NULL REFERENCES purchases(id) ON DELETE CASCADE,line INTEGER NOT NULL,product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,name TEXT NOT NULL,qty INTEGER NOT NULL CHECK(qty>0),cost INTEGER NOT NULL CHECK(cost>=0),PRIMARY KEY(purchase_id,line));`);
+ CREATE TABLE IF NOT EXISTS purchase_items(purchase_id TEXT NOT NULL REFERENCES purchases(id) ON DELETE CASCADE,line INTEGER NOT NULL,product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,name TEXT NOT NULL,qty INTEGER NOT NULL CHECK(qty>0),cost INTEGER NOT NULL CHECK(cost>=0),PRIMARY KEY(purchase_id,line));
+ CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY,order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,method TEXT NOT NULL CHECK(method IN ('cod','vnpay')),amount INTEGER NOT NULL CHECK(amount>=0),status TEXT NOT NULL CHECK(status IN ('pending','paid','failed','cancelled')),created TEXT NOT NULL,ref TEXT);
+ CREATE TABLE IF NOT EXISTS review_replies(id INTEGER PRIMARY KEY,review_id TEXT NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,staff_id TEXT REFERENCES staff(id) ON DELETE SET NULL,content TEXT NOT NULL,created TEXT NOT NULL,updated TEXT);`);
   migrate(db);
   // Seed only an empty shop, so products/categories deleted by an admin stay deleted.
   if (!db.prepare("SELECT COUNT(*) n FROM products").get().n)
@@ -84,7 +86,10 @@ export function openDatabase(
  CREATE INDEX IF NOT EXISTS order_items_product ON order_items(product_id);
  CREATE INDEX IF NOT EXISTS reviews_product ON reviews(product_id);
  CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
- CREATE INDEX IF NOT EXISTS staff_sessions_staff ON staff_sessions(staff_id);`);
+ CREATE INDEX IF NOT EXISTS staff_sessions_staff ON staff_sessions(staff_id);
+ CREATE INDEX IF NOT EXISTS payments_order ON payments(order_id);
+ CREATE INDEX IF NOT EXISTS review_replies_review ON review_replies(review_id);
+ CREATE UNIQUE INDEX IF NOT EXISTS order_items_one_line_per_product ON order_items(order_id,product_id);`);
   return db;
 }
 const PRODUCT_COLUMNS =
@@ -103,6 +108,21 @@ const hasColumn = (db, table, col) => db.prepare(`PRAGMA table_info(${table})`).
 // Upgrades databases (and the old shared seed) from earlier versions in place, keeping all data.
 function migrate(db) {
   if (!hasColumn(db, "users", "locked")) db.exec("ALTER TABLE users ADD COLUMN locked INTEGER NOT NULL DEFAULT 0");
+  // Report RDM: DonHang.maNV, the staff member in charge (may be empty for new orders).
+  if (!hasColumn(db, "orders", "staff_id"))
+    db.exec("ALTER TABLE orders ADD COLUMN staff_id TEXT REFERENCES staff(id) ON DELETE SET NULL");
+  // Report RDM: PhanHoi is its own table; move the old single reviews.reply text into it.
+  if (hasColumn(db, "reviews", "reply"))
+    transaction(db, () => {
+      db.exec(
+        "INSERT INTO review_replies(review_id,content,created) SELECT id,reply,created FROM reviews WHERE reply IS NOT NULL AND reply<>''",
+      );
+      db.exec("ALTER TABLE reviews DROP COLUMN reply");
+    });
+  // Report RDM: ThanhToan — every order gets its payment record (backfills orders from older versions).
+  db.exec(`INSERT INTO payments(order_id,method,amount,status,created)
+    SELECT id,payment,total,CASE WHEN payment_status='paid' THEN 'paid' WHEN status='cancelled' THEN 'cancelled' ELSE 'pending' END,created
+    FROM orders o WHERE NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id=o.id)`);
   if (hasColumn(db, "products", "data")) {
     // Rebuild instead of ALTER so the new NOT NULL/CHECK/FOREIGN KEY rules apply (SQLite's documented procedure).
     db.exec("PRAGMA foreign_keys=OFF");

@@ -1206,3 +1206,22 @@ a.rk-btn {
 .rk-clickable:hover td {
   background: #f8f1e6;
 }
+.rk-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.rk-field-error {
+  color: var(--red);
+  font-size: 12px;
+}
+.rk-reply {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--gold);
+  background: #fbf6ee;
+}
+.rk-reply p {
+  margin: 0 0 4px;
+}
