@@ -153,7 +153,8 @@ export function AccountPage({ c, Photo }) {
                 await api("/auth/logout", { method: "POST" });
                 await c.sync();
                 c.setView(null);
-                c.notify("Đã đăng xuất an toàn.");
+                c.notify("Đăng xuất thành công.");
+                location.assign("/");
               })
             }
           >

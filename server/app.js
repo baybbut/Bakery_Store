@@ -366,7 +366,7 @@ export function createApp({ db = openDatabase(), mailSink } = {}) {
       .prepare("SELECT * FROM users WHERE email=?")
       .get(email(req.body.email));
     const ok = matches(req.body.password, u?.password || dummy);
-    if (!u || !ok) fail("Email hoặc mật khẩu chưa đúng.", 401);
+    if (!u || !ok) fail("Email hoặc mật khẩu không chính xác.", 401);
     if (u.locked)
       fail("Tài khoản đã bị khóa. Vui lòng liên hệ cửa hàng.", 403);
     res.json({ user: session(req, res, u) });
@@ -399,7 +399,7 @@ export function createApp({ db = openDatabase(), mailSink } = {}) {
     if (process.env.NODE_ENV === "production" && !process.env.SMTP_HOST && !mailSink)
       fail("Chức năng email chưa được cấu hình. Vui lòng liên hệ tiệm.", 503);
     const u = db.prepare(`SELECT * FROM ${table} WHERE email=?`).get(address);
-    if (!u) fail("Không tìm thấy tài khoản với email này.", 404);
+    if (!u) fail("Tài khoản không tồn tại.", 404);
     const initial = "Rk" + randomBytes(5).toString("hex") + "7";
     await sendMail({
       to: u.email,
@@ -546,6 +546,9 @@ Nếu không yêu cầu, hãy liên hệ tiệm ngay.`,
     if (!["cod", "vnpay"].includes(req.body.payment) || !st[req.body.payment])
       fail("Vui lòng chọn phương thức thanh toán đang được hỗ trợ.");
     const s = shipping(req.body.shipping);
+    // Hình 3.1.61: a new delivery address can be kept as the customer's default one.
+    if (req.body.saveAddress === true)
+      db.prepare("UPDATE users SET address=? WHERE id=?").run(s.address, uid);
     if (req.body.payment === "cod") {
       if (
         db

@@ -651,3 +651,26 @@ test("UC4.3 staff in charge, ThanhToan records, UC15 PhanHoi, UC5.1.4 category d
   const kem = (await admin("/admin/categories")).categories.find((c) => c.name === "Bánh kem");
   assert.deepEqual(kem.items.map((p) => p.id), [1, 2]);
 });
+test("sequence diagrams 3.1.33–3.1.35, 3.1.54, 3.1.61: status checks, cancel rule, saved address", async (t) => {
+  const { db, client } = await fixture(t),
+    shop = client(),
+    admin = client();
+  createStaff(db, encode, { name: "Chủ tiệm", email: "boss@example.com", role: "admin", password: "1234" });
+  await admin("/admin/login", "POST", { email: "boss@example.com", password: "1234" });
+  assert.equal((await shop("/auth/forgot", "POST", { email: "missing@example.com" })).error, "Tài khoản không tồn tại.");
+  await shop("/auth/register", "POST", { ...account, address: "" });
+  await shop("/cart/1", "PUT", { qty: 1 });
+  // 3.1.61: the delivery address can be saved as the default one.
+  const { order } = await shop("/checkout", "POST", { key: "seq-order-1", payment: "cod", shipping, saveAddress: true });
+  assert.equal((await shop("/auth/me")).user.address, shipping.address);
+  const move = (status) => admin(`/admin/orders/${order.id}/status`, "POST", { status });
+  // 3.1.34: a status that does not fit the current one is rejected.
+  assert.equal((await move("delivered")).error, "Trạng thái không hợp lệ.");
+  await move("processing");
+  // 3.1.33: confirming twice fails.
+  assert.match((await move("processing")).error, /Xác nhận không thành công/);
+  await move("shipping");
+  // 3.1.35: an order already on its way cannot be cancelled.
+  assert.equal((await move("cancelled")).error, "Không thể hủy đơn hàng.");
+  assert.equal((await move("delivered")).order.status, "delivered");
+});

@@ -56,7 +56,7 @@ export function mountAdmin(app, c) {
   app.post("/api/admin/login", limit, (req, res) => {
     const s = db.prepare("SELECT * FROM staff WHERE email=?").get(email(req.body.email));
     const ok = matches(req.body.password, s?.password || dummy);
-    if (!s || !ok) fail("Email hoặc mật khẩu chưa đúng.", 401);
+    if (!s || !ok) fail("Tài khoản hoặc mật khẩu không đúng.", 401);
     if (!s.active) fail("Tài khoản nhân viên đã bị vô hiệu hóa.", 403);
     const t = randomBytes(32).toString("hex");
     db.prepare("INSERT INTO staff_sessions VALUES(?,?,?)").run(hash(t), s.id, Date.now() + TTL);
@@ -217,7 +217,16 @@ export function mountAdmin(app, c) {
     transaction(db, () => {
       const o = db.prepare("SELECT * FROM orders WHERE id=?").get(req.params.id);
       if (!o) fail("Không tìm thấy đơn hàng.", 404);
-      if (!flow[o.status]?.includes(status)) fail("Không thể chuyển đơn sang trạng thái này.", 409);
+      // Hình 3.1.33–3.1.35: each action reports its own failure.
+      if (!flow[o.status]?.includes(status))
+        fail(
+          status === "cancelled"
+            ? "Không thể hủy đơn hàng."
+            : status === "processing"
+              ? "Xác nhận không thành công: đơn không ở trạng thái chờ xác nhận."
+              : "Trạng thái không hợp lệ.",
+          409,
+        );
       // payment_review orders never reserved stock: reserve on accept, nothing to restore on cancel.
       if (o.status === "payment_review" && status === "processing") c.reserve(itemsOf(db, o.id));
       if (status === "cancelled" && o.status !== "payment_review") c.restore(itemsOf(db, o.id));

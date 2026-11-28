@@ -125,9 +125,12 @@ export function useCustomer() {
       const d = await api("/cart/" + p.id, {
         method: "PUT",
         body: { qty: current + qty },
+      }).catch((e) => {
+        if (e.status === 401) throw e;
+        throw Object.assign(Error("Không thể thêm sản phẩm vào giỏ hàng. " + e.message), { status: e.status });
       });
       setCart(d.items);
-      notify("Đã thêm bánh vào giỏ ♡");
+      notify("Thêm giỏ hàng thành công.");
     });
   }
   function change(id, qty) {
@@ -314,7 +317,7 @@ const date = (s) =>
             c.setView(null);
             c.notify(
               isRegister
-                ? "Chào mừng bạn đến với Rookie ♡"
+                ? "Đăng ký thành công. Chào mừng bạn đến với Rookie ♡"
                 : "Đăng nhập thành công.",
             );
           }}
@@ -337,6 +340,14 @@ const date = (s) =>
                 pattern="0[0-9]{9}"
                 placeholder="0901234567"
                 autoComplete="tel"
+              />
+              <Field
+                label="Địa chỉ"
+                name="address"
+                required
+                minLength={10}
+                maxLength={500}
+                autoComplete="street-address"
               />
             </>
           )}
@@ -421,7 +432,7 @@ function Cart({ c, Photo }) {
                   <p>{money(p.price)}</p>
                   <div className="quantity">
                     <button
-                      disabled={c.busy}
+                      disabled={c.busy || p.qty <= 1}
                       aria-label={"Giảm " + p.name}
                       onClick={() => c.change(p.id, p.qty - 1)}
                     >
@@ -536,6 +547,10 @@ function Checkout({ c }) {
             name="note"
             maxLength={500}
           />
+          <label className="check-field">
+            <input type="checkbox" name="saveAddress" defaultChecked /> Lưu
+            địa chỉ này làm địa chỉ giao hàng mặc định
+          </label>
           <label className="field">
             <span>Phương thức thanh toán</span>
             <select
@@ -596,6 +611,7 @@ function Checkout({ c }) {
                 body: {
                   shipping: draft,
                   payment: draft.payment,
+                  saveAddress: draft.saveAddress === "on",
                   key: c.view.key,
                 },
               });
@@ -605,7 +621,7 @@ function Checkout({ c }) {
               }
               await Promise.all([c.sync(), c.loadProducts()]);
               c.setView({ type: "orders", success: r.order.id });
-              c.notify("Đặt bánh thành công. Mã đơn: " + r.order.id);
+              c.notify("Đặt hàng thành công. Mã đơn: " + r.order.id);
             }}
           >
             <label className="check-field">
@@ -727,7 +743,7 @@ export function Profile({ c, embedded = false }) {
             await api("/auth/logout", { method: "POST" });
             await c.sync();
             c.setView(null);
-            c.notify("Đã đăng xuất an toàn.");
+            c.notify("Đăng xuất thành công.");
           })
         }
       >
@@ -766,7 +782,7 @@ export function Orders({ c, Photo }) {
       </h2>
       {c.view.success && (
         <p className="success-message" role="status">
-          Đặt bánh thành công! Mã đơn: {c.view.success}
+          Đặt hàng thành công! Mã đơn: {c.view.success}
         </p>
       )}
       <div className="order-toolbar">
@@ -922,7 +938,9 @@ function Product({ c, Photo }) {
   const [product, setProduct] = useState(null),
     [reviews, setReviews] = useState(null),
     [error, setError] = useState(""),
-    [qty, setQty] = useState(1);
+    [qty, setQty] = useState(1),
+    // Hình 3.1.64: reviews are shown a page at a time.
+    [shown, setShown] = useState(5);
   const id = c.view.id;
   const load = useCallback(async () => {
     setError("");
@@ -1005,9 +1023,9 @@ function Product({ c, Photo }) {
         <p className="hint">
           {reviews?.reviews.length
             ? `${reviews.average.toFixed(1)} / 5 · ${reviews.reviews.length} đánh giá`
-            : "Chưa có đánh giá. Hãy là người đầu tiên chia sẻ sau khi nhận bánh."}
+            : "Chưa có đánh giá nào."}
         </p>
-        {reviews?.reviews.map((r) => (
+        {reviews?.reviews.slice(0, shown).map((r) => (
           <article className="review" key={r.id}>
             <div>
               <strong>{r.name}</strong>
@@ -1023,6 +1041,11 @@ function Product({ c, Photo }) {
             ))}
           </article>
         ))}
+        {reviews?.reviews.length > shown && (
+          <button className="text-link" onClick={() => setShown(shown + 5)}>
+            Xem thêm đánh giá ({reviews.reviews.length - shown})
+          </button>
+        )}
         {reviews?.canReview ? (
           <Form
             onSubmit={async (data) => {
